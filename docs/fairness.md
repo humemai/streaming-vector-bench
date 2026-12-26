@@ -20,6 +20,25 @@
 - **A shared machine.** Up to 4 write-heavy runs and 6 sliding-window runs went side by side, each kind on its own kind of cores. A run may use 2 CPUs' worth of time and has its own memory limit, but it is not tied to two chosen cores: the operating system places it, and all runs share the last cache, memory bandwidth, and the disk. A run did not always have the same neighbors. The repeated runs of a library show how much this changed its numbers: every cell of the [full tables](results.md) gives the lowest and the highest run. In my first runs up to 11 sliding-window runs shared the 12 cores that have room for 6, and the slowest searches of several libraries got slower. None of those runs are counted: all of them were made again. Later the machine ran short of memory while large runs went side by side, and the system dropped mapped files of Qdrant and Lucene that they were using. Those runs, and the Lance runs of that time, were made again with memory set aside for such files.
 - **Runtimes.** Lucene and JVector run on a Java virtual machine inside the process. The heap is taken as a whole. Each Java library gets the smallest of 1, 2, 4, 8, or 12 GB with which it finishes the tests: Lucene 1 GB at 100,000 vectors and 4 GB at 1,000,000, JVector 2 GB and 12 GB (its clean-up of deleted vectors ran out of memory with 8 GB). The memory of a Java library mostly shows the heap it was given.
 - **Several builds.** Most libraries were built and measured at commit `52bb8df2`, ScaNN at `1e8c63a4`, the line `vsag-marks` at `2f354993`, and `faiss-ivf` at `ce6ecea8`. The last two add the second line of VSAG and of FAISS and change nothing for the first. The ScaNN commit changes one adapter: ScaNN's now gives freed memory back to the system after the build, as the adapters named under "Freed memory" do. The test program measures the same way in all of them. `kit/config.env` now names a later commit, which changes names and comments but not what is measured.
+- **Pauses at checkpoints.** The stream stands still while recall is measured. Lucene merges on threads of its own, and the test program first waits until they are idle, so some merges finish off the clock. This helps Lucene. The other libraries have no such threads.
 - **Threads.** The threads of an operation are the library's business within the 2 CPUs. A clean-up, merge, or rebuild gets both threads in every library that can use them (FAISS, JVector, RaBitQ-Library, and zvec among them), so it is done sooner but competes with the searches.
+
+## Choices that are mine
+
+Some libraries need a value that they do not give, and in a few places I left a default. Four independent reviews of the adapters against each library's documentation looked for such places. These remain:
+
+| Library | My choice | Library's default or advice | Likely effect |
+| --- | --- | --- | --- |
+| FAISS HNSW, RaBitQ-Library, JVector, zvec | Clean up when a tenth of the rows are dead (zvec: added or changed) | No number is given | Less often: cheaper, but slower searches in between |
+| SVS | `consolidate` at 2% deleted rows, no `compact` | No number is given; an example calls `compact` | `compact` would stop all work for a moment |
+| FAISS HNSW, RaBitQ-Library, ScaNN | Memory for added rows reserved after the load | Grow when full | Helps: no copy of the whole index in the middle of the stream |
+| VSAG | Vectors of length 1 with the L2 distance | A cosine distance, which stopped at recall .90 in 8 bits against .975 | Helps: VSAG keeps its 8-bit form |
+| VSAG | Memory blocks of 2 MiB | 128 MiB | Helps memory at 100,000 vectors |
+| VSAG, forced removal | Reverse links stored | Off; the forced removal reads them | Costs memory |
+| USearch | Load with one thread | Several threads, which leave rows that no search finds ([issue 735](https://github.com/unum-cloud/usearch/issues/735)) | Hurts the load time |
+| NGT | A search follows all links of a row, the default of the C++ library | 40 links in its command line and Python tools | TODO(trial) |
+| Lance | Old versions removed after 10 seconds | After two weeks | Helps disk use a lot |
+| Lance | HNSW inside one partition | "Start with IVF_RQ" for most uses | Not tested; this benchmark compares graphs where a library has one |
+| JVector | 32-bit floats | An 8-bit form, AINT8, that its documentation calls experimental | Not tested; experimental forms are left out |
 
 The adapters are checked by one conformance test before anything is measured (results against exact search, deleted rows never returned, errors instead of crashes).
