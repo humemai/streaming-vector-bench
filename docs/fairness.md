@@ -44,7 +44,7 @@ Some libraries need a value that they do not give, and in a few places I left a 
 
 The tables have one line for each library. Three libraries can be used in two ways that both make sense, so I ran the second way too, at 100,000 vectors, and kept the better one:
 
-- **FAISS.** Its HNSW index is in the tables. It cannot delete, so the adapter marks dead rows and rebuilds. Its IVF index can delete. It met every limit in the write-heavy test (search p99 with waits 4 to 9 ms), but in the sliding-window test that p99 was between 285 ms and 19 s in three runs, and the limit is 100 ms.
+- **FAISS.** Its HNSW index is in the tables. It cannot delete, so the adapter marks dead rows and rebuilds. Its IVF index (1,024 lists) can delete. It met every limit in the write-heavy test (search p99 with waits 4 to 9 ms), but in the sliding-window test that p99 was between 285 ms and 19 s in three runs, and the limit is 100 ms.
 - **VSAG.** A delete only marks the row, which is the library's default, so memory grows with every delete. Its forced removal takes the row out of the graph and frees the memory. With it, recall@10 fell to .945 in the write-heavy test, below the limit of .95. With marks only it stayed at .966.
 - **Lucene.** It shows a write to searches only after a refresh. Its documentation advises a refresh on a timer, but then the next search would miss the write, and here every write must be visible at once. So the adapter refreshes after every write. A refresh before the first search after a write gave a lowest recall@10 of .941 in one write-heavy run, against .958. With Lucene's default merge and buffer settings as well, it was .933.
 
