@@ -6,30 +6,21 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | --- | --- | --- | --- | --- | --- | --- |
 | DiskANN3 (`diskann-inmem`) | commit `b503045` | 16-bit floats | Library's insert | Delete and add | Library's in-place graph repair | Slots reused after a maintenance call |
 | FAISS (HNSW) | 1.16.1 | 8-bit scalar | Library's add | Mark dead and add | No delete in FAISS HNSW: marked and filtered at search | Adapter rebuilds at a tenth dead |
-| FAISS (IVF, `faiss-ivf`) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None: the lists stay as they were trained at the load |
 | hnswlib | commit `ca42672` | float32 (only form) | Library's add | Library's in-place update | `markDelete` | A later add reuses a dead slot |
 | JVector | 4.1.0-rc.2 | float32 in the graph | Library's add | Remove and add: the library has no update call | Marked | Library's `cleanup()`; writes wait for it, as the library requires |
 | Lance | 15.0.0 | float32 in an HNSW index | New fragment | `merge_insert` | Deletion file | Library's compaction and index update |
 | Lucene | 10.6.1 | 8-bit scalar | New documents, visible after a refresh | Library's update by id | Marked | Segment merges |
-| Lucene, defaults (`lucene-defaults`) | 10.6.1 | 8-bit scalar | As above, with another refresh rule (below) | Library's update by id | Marked | Segment merges |
 | NGT | 2.9.3 | 16-bit floats | Library's insert | Remove and add | Library's remove with repair | None needed |
 | Qdrant Edge | 0.10.0 | TurboQuant 8-bit | Appendable segment | New version of the point | Marked | Library's optimizer |
 | RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead, from the original vectors |
 | ScaNN | commit `b58316b` | bfloat16 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
 | SVS | 0.6.0 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
-| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Library's `UpdateVector`; remove and add when it refuses because the new vector is too far from the old one | Marked, then force-removed in batches | The force remove |
-| VSAG, marks only (`vsag-marks`) | 1.1.0 | 8-bit scalar codes | Library's add | As above | Marked, the library's default | None: the marked rows stay in the graph and in memory |
+| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Library's `UpdateVector`; remove and add when it refuses because the new vector is too far from the old one | Marked, the library's default | None: the marked rows stay in the graph and in memory |
 | zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` when a tenth of the rows were added or changed, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
-Three libraries have a second line, because each can be used in two ways and neither is clearly the right one:
-
-- **FAISS** has several index types. HNSW is its graph index, like most others here, but it cannot delete. IVF, which sorts the vectors into lists, can delete and return the memory.
-- **VSAG** only marks deleted rows by default, so memory grows with every delete. Its documentation names the force remove as the way to free it.
-- **Lucene** shows a write to searches only after a refresh. Its documentation advises a refresh on a timer, but then the next search would miss the write, and here every write must be visible at once. The line `lucene` refreshes after every write, never lets a refresh wait for a merge, and has 2 merge threads and a write buffer of 256 MB. The line `lucene-defaults` refreshes before the first search after a write and keeps the defaults of `IndexWriterConfig`.
-
-They count as 14 libraries in 17 lines, plus the exact scan.
+Some libraries can be used in more than one way. The tables show the way that did best, one line for each library. What the other ways gave is in [fairness](fairness.md#other-ways-that-were-tried).
 
 DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.
 

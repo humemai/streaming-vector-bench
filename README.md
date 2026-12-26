@@ -60,7 +60,7 @@ No results yet.
 
 ## Libraries
 
-DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Library, ScaNN, SVS, USearch, VSAG, zvec, and an exact scan with FAISS as a reference line. FAISS and VSAG have a second line each, `faiss-ivf` and `vsag-marks`, because they offer two ways to delete. Versions, vector forms, how each one changes its data, and what is not in the test: [libraries](docs/libraries.md).
+DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Library, ScaNN, SVS, USearch, VSAG, zvec, and an exact scan with FAISS as a reference line. Where a library can be used in more than one way, the tables show the way that did best. Versions, vector forms, how each one changes its data, and what is not in the test: [libraries](docs/libraries.md).
 
 ## How the comparison is kept fair
 
