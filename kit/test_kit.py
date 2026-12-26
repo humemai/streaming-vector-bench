@@ -8,6 +8,7 @@ from pathlib import Path
 
 import heat
 import order
+import publish
 import pytest
 import summary
 
@@ -112,6 +113,16 @@ def test_a_note_about_a_finished_run_does_not_move_it_behind_one_that_stopped(tm
     full = plain(summary.full_table(runs, ["a", "b"], "1m", "write")[0])
     assert "recall target not reached" in short and "recall target not reached" in full
     assert short.index("| b |") < short.index("| a |") and full.index("| b |") < full.index("| a |")
+
+
+def test_a_finished_run_that_returned_a_deleted_row_is_one_event_and_not_unfinished(tmp_path):
+    for i in (1, 2, 3):
+        run(tmp_path, f"a-1m-write-r{i}", row(ops_done=5))
+        run(tmp_path, f"b-1m-write-r{i}", row(violations_deleted_returned=1))
+        (tmp_path / f"b-1m-write-r{i}" / "RAN").write_text("a deleted row came back\n")
+    full = plain(summary.full_table(summary.counted([tmp_path]), ["a", "b"], "1m", "write")[0])
+    assert full.index("| b |") < full.index("| a |")
+    assert "| deleted row returned |" in full and "came back" not in full
 
 
 def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(tmp_path):
@@ -235,3 +246,26 @@ def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):
     assert passed()
     (tmp_path / "x.so").write_text("another build")
     assert not passed()
+
+
+def test_publish_takes_out_paths_and_changes_no_figure(tmp_path):
+    run_dir = tmp_path / "in" / "a-1m-write-r1"
+    run_dir.mkdir(parents=True)
+    line = {
+        "p99": 1.25,
+        "files": {"/x/y/a.live/seg/1": 3},
+        "group": "/user.slice/job.service",
+        "note": "from /proc/self/io, 5 ops/s",
+    }
+    (run_dir / "result.jsonl").write_text(json.dumps(line) + "\n")
+    (run_dir / "RAN").write_text("result\n")
+    publish.copy(run_dir, tmp_path / "out")
+    assert json.loads((tmp_path / "out" / "result.jsonl").read_text()) == {
+        "p99": 1.25,
+        "files": {"seg/1": 3},
+        "group": "(path removed)",
+        "note": "from /proc/self/io, 5 ops/s",
+    }
+    (run_dir / "env.txt").write_text("data in /x/y/z\n")
+    with pytest.raises(SystemExit, match="has a path"):
+        publish.copy(run_dir, tmp_path / "again")

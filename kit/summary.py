@@ -134,7 +134,8 @@ def read(runs, lib, size, test):
         lines = (d / "result.jsonl").read_text().splitlines() if (d / "result.jsonl").is_file() else []
         if lines:
             rows.append(json.loads(lines[-1]))
-        end = [what] if what != "result" else []
+        # the deleted row is an event of the result line already
+        end = [what] if what not in ("result", "a deleted row came back") else []
         happened.append((events(rows[-1]) if lines else []) + end)
         sides.append(frozenset((repeat_lines(rows[-1]) if lines else []) + end))
     return rows, happened, sides, done, ran_with

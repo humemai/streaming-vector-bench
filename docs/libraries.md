@@ -24,6 +24,8 @@ Some libraries can be used in more than one way. The tables show the way that di
 
 DiskANN3 is loaded by inserting the rows one by one with 2 threads. The version tested also has a faster way to build a whole graph at once (`pipnn`), which is off by default and is not used here, so its load time could be shorter.
 
+VSAG's `UpdateVector` keeps the old vector and reports success when the new one is nearly the same (their distances differ by less than 0.001). The updates in these tests bring the vector of another text, so this does not happen here, but it matters for an application that makes small changes.
+
 DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.
 
 The rule for the vector form: a library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.

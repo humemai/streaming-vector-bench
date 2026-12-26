@@ -739,10 +739,12 @@ impl Backend for Qdrant {
         }
         // the saved config sizes the search pool: open again with the asked size, and everything else as saved
         let saved = shard.config().clone();
-        if saved.max_search_threads != set.search_threads {
+        // 0 is the library's own number; None would keep the saved one
+        let asked_threads = set.search_threads.unwrap_or(0);
+        if saved.max_search_threads.unwrap_or(0) != asked_threads {
             drop(shard);
             let asked = EdgeConfig {
-                max_search_threads: set.search_threads,
+                max_search_threads: Some(asked_threads),
                 ..saved
             };
             shard =
@@ -813,12 +815,12 @@ impl Backend for Qdrant {
             "segments": info.as_ref().map(|i| i.segments_count),
             "points": info.as_ref().map(|i| i.points_count),
             "indexed_vectors": info.as_ref().map(|i| i.indexed_vectors_count),
-            "code_bits": if self.set.sq8 || self.set.tq8only { 8 } else { 32 }, "search_threads": self.set.search_threads.map_or_else(|| serde_json::json!("the library's own number"), |n| serde_json::json!(n)), "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
+            "code_bits": if self.set.sq8 || self.set.tq8only { 8 } else { 32 }, "search_threads": self.shard.config().search_thread_count(), "search_threads_asked": self.set.search_threads, "rescore": self.set.rescore, "m": self.set.m, "m0": self.set.m * 2,
             "ef_construct": self.set.ef_construct.unwrap_or_else(|| self.set.effort.unwrap_or_default().default_ef_construct()),
             "indexing_algorithm": self.set.algorithm, "indexing_effort": self.set.effort.unwrap_or_default(), "graph_memory": "the library's default (mapped)",
             "look_bits": if self.set.tq1tq8 { Some(1) } else { None },
             "oversampling": match self.set.oversampling { _ if !self.set.rescore => serde_json::json!("none"), Oversampling::Library => serde_json::json!("none"), Oversampling::Beam => serde_json::json!("beam"), Oversampling::Times(f) => serde_json::json!(f) },
-            "quantization": if self.set.tq8only { "tq8only" } else if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.set.wal, "vectors_cold": self.set.vectors_cold,
+            "quantization": if self.set.tq8only { "tq8only" } else if self.set.tq1tq8 { "tq1tq8" } else if self.set.tq8 { "tq8" } else if self.set.sq8 { "sq8" } else { "none" }, "wal": self.shard.config().wal_enabled(), "vectors_cold": self.set.vectors_cold,
             "optimizes": self.optimizes.load(Ordering::Relaxed), "optimize_ms": self.optimize_ms.load(Ordering::Relaxed),
             "full_cleanups": self.cleanups.load(Ordering::Relaxed), "full_cleanup_ms": self.cleanup_ms.load(Ordering::Relaxed),
             "full_cleanup_cpu_ms": self.cleanup_cpu_us.load(Ordering::Relaxed) / 1000,
