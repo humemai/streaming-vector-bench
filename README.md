@@ -9,6 +9,26 @@ Every library runs in one process, on the CPU, through the same two tests at 100
 - **Write-heavy**: a stream that is mostly adds, updates, and deletes, with a few searches between them.
 - **Sliding window** (long use; `aging` in the files): a collection of constant size whose oldest rows are replaced by new ones, with some updates between them and one burst of deletes halfway. At 100,000 vectors the rows are replaced about three times over; at 1,000,000 vectors a little more than half of them are replaced, so that test says less about very long use. See [the method](docs/method.md).
 
+## What is different here
+
+Most well-known benchmarks build an index once and then only search it. Some change the vectors while they search, and this benchmark builds on them. It asks a practical question: which library can you install today and keep using while your data changes?
+
+| Benchmark | Adds | Deletes | Updates of a stored row | What is compared |
+| --- | --- | --- | --- | --- |
+| [ann-benchmarks](https://github.com/erikbern/ann-benchmarks) | no | no | no | Many libraries |
+| [VectorDBBench, streaming case](https://github.com/zilliztech/VectorDBBench) | yes | no | no | Mostly databases and services |
+| [CANDY](https://arxiv.org/abs/2406.19651) | yes | no | no | Algorithms in one framework |
+| [Big-ANN 2023, streaming track](https://arxiv.org/abs/2409.17424) | yes | yes | no | A DiskANN baseline and four entries |
+| [CANDOR-Bench](https://github.com/CGCL-codes/CANDOR-Bench) | yes | yes | none documented | 19 algorithms, most of them research code |
+| **This benchmark** | yes | yes | yes | 14 published libraries |
+
+- **Updates.** A stored row gets a new vector under the same id, as when a text is edited. Many libraries have no call for it and must remove the row and add it again.
+- **Libraries as you install them.** Published libraries with their own default build settings, all brought to the same recall target.
+- **Memory beside speed.** Every library's peak memory and load time stand in the same table as its recall and search time.
+- **A clear answer.** Fixed limits, the same for all, decide whether a library passes.
+
+I found no other study that runs this many published libraries through the same adds, updates, and deletes, and also reports memory. Others go further in size (up to a billion vectors) and in the number of data sets. Details and sources: [related work](docs/related-work.md).
+
 ## Results
 
 One table for each size, with both tests side by side. A library passes only when it meets every limit in both tests.
@@ -49,10 +69,6 @@ Within a test: same rows, same stream, same pace, same kind of core, 2 CPUs and 
 ## How to run it
 
 See [`kit/`](docs/method.md#running-it): put the vector files in place, then run the labels `build`, `data`, `truth-100k`, `smoke`, `keep-100k`, and the timed runs in the order that `OUT=order` prints. To add a library, see [adding a library](docs/adding-a-library.md).
-
-## Related work
-
-Most well-known benchmarks build an index once and then only search it. What others have measured under change: [related work](docs/related-work.md).
 
 ## Limits
 
