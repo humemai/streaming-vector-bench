@@ -102,6 +102,18 @@ def test_the_short_table_has_both_tests_and_a_library_that_finished_both_comes_f
     assert lines[4].startswith("| c |") and lines[4].endswith("| 3 + 0 | sliding window: not run |")
 
 
+def test_a_note_about_a_finished_run_does_not_move_it_behind_one_that_stopped(tmp_path):
+    for i in (1, 2, 3):
+        for test in ("write", "aging"):
+            run(tmp_path, f"a-1m-{test}-r{i}", row(ops_done=5))
+            run(tmp_path, f"b-1m-{test}-r{i}", row(target_met=False))
+    runs = summary.counted([tmp_path])
+    short = plain(summary.short_table(runs, ["a", "b"], "1m"))
+    full = plain(summary.full_table(runs, ["a", "b"], "1m", "write")[0])
+    assert "recall target not reached" in short and "recall target not reached" in full
+    assert short.index("| b |") < short.index("| a |") and full.index("| b |") < full.index("| a |")
+
+
 def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(tmp_path):
     none = {"n": 0}
     for i in (1, 2, 3):

@@ -20,7 +20,7 @@ At 100,000 vectors the rows are replaced about three times over. At 1,000,000 ve
 
 ## The search effort
 
-After the load, the driver tries the values of one effort grid on queries that are not scored and takes the lowest that reaches recall@10 of 0.97. If none does, it takes the lowest within 0.002 of the best, when the best is at least 0.95. The effort then stays the same for the whole stream. The grid is the same for every library whose effort is a search beam width; a library with another kind of effort has its own grid, given in `kit/settings.tsv` (NGT: 1 plus epsilon; ScaNN: the number of partitions searched). Scored queries and effort queries are separate ranges.
+After the load, the driver tries the values of one effort grid on queries that are not scored and takes the lowest that reaches recall@10 of 0.97. If none does, it takes the lowest within 0.002 of the best, when the best is at least 0.95. The effort then stays the same for the whole stream (RaBitQ-Library's adapter raises it a little for dead rows, as the library advises: see [fairness](fairness.md#choices-that-are-mine)). The grid is the same for every library whose effort is a search beam width; a library with another kind of effort has its own grid, given in `kit/settings.tsv` (NGT: 1 plus epsilon; ScaNN: the number of partitions searched). Scored queries and effort queries are separate ranges.
 
 ## What is measured
 

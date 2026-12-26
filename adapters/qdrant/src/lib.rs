@@ -243,9 +243,10 @@ fn settings(o: &Params) -> R<Settings> {
         tq8,
         tq1tq8,
         tq8only,
-        search_threads: match shim::num(o, "search_threads", 0.0)? as usize {
-            0 => None,
-            n => Some(n),
+        search_threads: match shim::num(o, "search_threads", 0.0)? {
+            0.0 => None,
+            n if n >= 1.0 && n.fract() == 0.0 => Some(n as usize),
+            _ => return arg("params: `search_threads` is a whole number, 0 for the library's own"),
         },
         oversampling,
         quantile: shim::num(o, "quantile", 0.99)? as f32,

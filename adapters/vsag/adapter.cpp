@@ -472,12 +472,13 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
     std::string tag, base, rerank;
     uint32_t sdim = 0;
     int smetric = -1;
-    size_t md = 0, ef = 0;
-    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef) || tag != "bk-vsag-2") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
+    size_t md = 0, ef = 0, marks = 0;
+    if (!(meta >> tag >> sdim >> smetric >> base >> rerank >> md >> ef >> marks) || tag != "bk-vsag-3") return fail(nullptr, BK_E_IO, "no saved vsag index at this path");
     if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
     if (!(meta >> fresh_labels)) fresh_labels = 0;
     const std::string graph_type = h->prm.graph_type;
-    h->prm = Params{base, rerank, md, ef, h->prm.remove_batch};  // the batch size is the caller's, not the saved index's
+    // whether deletes only mark is the saved index's (its marks are in marks.txt); the batch size of the forced removal is the caller's
+    h->prm = Params{base, rerank, md, ef, marks ? 0 : std::max<size_t>(h->prm.remove_batch, 1)};
     h->prm.graph_type = graph_type;
     std::string why;
     if (!new_index(h.get(), &why)) return fail(nullptr, BK_E_IO, why);
@@ -820,8 +821,8 @@ int bk_save(bk_index* h, const char* path) {
     if (!r.has_value()) return fail(h, BK_E_IO, "vsag save: " + r.error().message);
     out.close();
     std::ofstream meta(std::string(path) + "/meta.txt");
-    meta << "bk-vsag-2 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
-         << h->prm.ef_construction;
+    meta << "bk-vsag-3 " << h->dim << " " << h->metric << " " << h->prm.base << " " << h->prm.rerank << " " << h->prm.max_degree << " "
+         << h->prm.ef_construction << " " << (h->prm.remove_batch == 0 ? 1 : 0);
     if (!h->label_by_id.empty()) meta << " " << h->label_by_id.size();
     meta << "\n";
     meta.close();

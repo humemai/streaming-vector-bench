@@ -94,15 +94,18 @@ COLUMNS = [
 ]
 
 
+FINISHED = ("deleted row returned", "recall target not reached after the load")  # events of a run that went to its end
+
+
 def events(r):
     """What happened in a run besides its figures."""
     out = []
     if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
         out.append("could not keep up, stopped early")
     if r["violations_deleted_returned"]:
-        out.append("deleted row returned")
+        out.append(FINISHED[0])
     if r["target_met"] is False:
-        out.append("recall target not reached after the load")
+        out.append(FINISHED[1])
     return out
 
 
@@ -202,7 +205,7 @@ def lines_of(head, body):
 
 
 def judged(runs, lib, size, test):
-    """(result lines, number of runs as text, notes as text or "", median search p99 with waits) of one library in one test."""
+    """(result lines, number of runs as text, notes as text or "", median search p99 with waits, whether a run did not finish) of one library in one test."""
     rows, happened, _, done, ran_with = read(runs, lib, size, test)
     counts = Counter(x for v in happened for x in v)
     notes = [x if n == len(done) else f"{x} ({n} of {len(done)} runs)" for x, n in sorted(counts.items())]
@@ -210,7 +213,7 @@ def judged(runs, lib, size, test):
         rows, notes = [], ["not comparable: the runs differ in settings or build"]
     count = str(len(done)) if len(rows) == len(done) else f"{len(done)} ({len(rows)} with a result)"
     p99 = [x for x in map(STREAM_P99, rows) if x is not None]  # none: the stream ended before its first search
-    return rows, count, ", ".join(notes), median(p99) if p99 else math.inf
+    return rows, count, ", ".join(notes), median(p99) if p99 else math.inf, bool(set(counts) - set(FINISHED))
 
 
 def short_table(runs, libs, size, reference=(), forms={}):  # noqa: B006, read only
@@ -220,7 +223,7 @@ def short_table(runs, libs, size, reference=(), forms={}):  # noqa: B006, read o
     for lib in libs:
         by_test = {t: judged(runs, lib, size, t) for t in tests}
         notes = "; ".join(
-            f"{NAMES[t]}: {text or 'not run'}" for t, (rows, _, text, _) in by_test.items() if text or not rows
+            f"{NAMES[t]}: {text or 'not run'}" for t, (rows, _, text, *_) in by_test.items() if text or not rows
         )
         cells = [
             cell(map(get, by_test[t][0]), digits, False) if by_test[t][0] else "no result"
@@ -232,7 +235,7 @@ def short_table(runs, libs, size, reference=(), forms={}):  # noqa: B006, read o
         rank = (
             lib in reference,
             any(not x[0] for x in by_test.values()),
-            bool(notes),
+            any(x[4] for x in by_test.values()),
             max(x[3] for x in by_test.values()),
             lib,
         )
@@ -261,10 +264,10 @@ def full_table(runs, libs, size, test, reference=()):
     full, due = [], []
     for lib in libs:
         _, _, sides, done, ran_with = read(runs, lib, size, test)
-        rows, count, text, p99 = judged(runs, lib, size, test)
+        rows, count, text, p99, unfinished = judged(runs, lib, size, test)
         name = f"{lib} (reference)" if lib in reference else lib
         notes = text or ("none" if rows else "not run")
-        rank = (lib in reference, not rows, bool(text), p99, lib)
+        rank = (lib in reference, not rows, unfinished, p99, lib)
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
         full.append((rank, [name, count, heat(runs, lib, size, test), notes, *cells]))
         want = MORE_RUNS if len(set(sides[:RUNS])) > 1 else RUNS
