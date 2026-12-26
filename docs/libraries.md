@@ -55,3 +55,20 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 - **sqlite-vec, Chroma, and Milvus Lite**: databases or database extensions, not libraries.
 - **turbovec**: codes of 2 and 4 bits only ([README](https://github.com/RyanCodrai/turbovec)).
 - **Voyager**: built on hnswlib, which is in the test.
+
+## CPU instructions
+
+The processor has AVX2 and AVX-VNNI, and no AVX-512. Every library is compiled for AVX2 (`-march=x86-64-v3`, for Rust `target-cpu=x86-64-v3`, for Java `-XX:UseAVX=2`), so none falls back to code for plain x86-64. A library that chooses its kernels at run time is free to choose a higher level.
+
+| Library | Kernels used | How they are chosen |
+| --- | --- | --- |
+| DiskANN3, NGT | AVX2, with 16-bit floats widened by F16C | When compiled |
+| SVS | AVX2, with 16-bit floats widened by F16C | At run time |
+| FAISS, RaBitQ-Library, VSAG | AVX2, reported by the library in every run | At run time |
+| USearch | AVX2 (`haswell`), reported by the library in every run | At run time |
+| hnswlib | AVX, 256 bits wide | When compiled, checked again at run time |
+| Lance, Qdrant Edge, ScaNN, zvec | Compiled for AVX2 | When compiled; some kernels at run time |
+| JVector | AVX2, its native library, reported in every run | At run time |
+| Lucene | Java Vector API, 256 bits wide with FMA, as its log says | At run time |
+
+On a processor with AVX-512 the order of the libraries may differ, because not all of them have kernels for it.

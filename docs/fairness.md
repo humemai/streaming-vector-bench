@@ -5,6 +5,7 @@
 - The same rows and the same stream of operations, at the same pace of 300 operations per second.
 - The same 2 CPUs and 2 threads, and one memory limit for every library of a test and size.
 - The same recall target, and the same grid of search efforts when it is not reached.
+- The same CPU instructions: every library is compiled for AVX2 (`x86-64-v3`), and the kit refuses a build that is not. [Which kernels each one used](libraries.md#cpu-instructions).
 - Each library is built with its own default settings. The source of every value is in the comment above its line in `kit/settings.tsv`. Nothing is tuned.
 - Only the search effort is chosen, by the same rule, on queries that are separate from the scored ones.
 - The same limit on how busy the machine is: never more runs at once than the cores allow, at 2 CPUs for each run.
