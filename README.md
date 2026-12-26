@@ -19,7 +19,7 @@ Most well-known benchmarks build an index once and then only search it. Some cha
 | [VectorDBBench, streaming case](https://github.com/zilliztech/VectorDBBench) | yes | no | no | Mostly databases and services |
 | [CANDY](https://arxiv.org/abs/2406.19651) | yes | no | no | Algorithms in one framework |
 | [Big-ANN 2023, streaming track](https://arxiv.org/abs/2409.17424) | yes | yes | no | A DiskANN baseline and four entries |
-| [CANDOR-Bench](https://github.com/CGCL-codes/CANDOR-Bench) | yes | yes | none documented | 19 algorithms, most of them research code |
+| [CANDOR-Bench](https://doi.org/10.1145/3786630) | yes | yes | no | 19 algorithms, most of them research code |
 | **This benchmark** | yes | yes | yes | 14 published libraries |
 
 - **Updates.** A stored row gets a new vector under the same id, as when a text is edited. Many libraries have no call for it and must remove the row and add it again.
