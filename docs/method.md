@@ -53,7 +53,7 @@ A run is repeated, not counted, when it was stopped from outside, the disk faile
 
 You need Linux, a C and C++ compiler, CMake, Rust through rustup, [uv](https://docs.astral.sh/uv/), and for Lucene and JVector a JDK (`KIT_JDK`). Some libraries need more; each adapter folder has its fetch and build scripts.
 
-The data is two files in `KIT_DATA`: a pool of rows and a file of 5,000 queries, both Cohere embeddings of Wikipedia text with 768 numbers. A file is a 32-bit row count, a 32-bit dimension, and 32-bit floats. The names and the row ranges are in `kit/config.env`.
+The data is two files in `KIT_DATA`: a pool of rows and a file of 5,000 queries, both Cohere embeddings of Wikipedia text with 768 numbers. They are the files of the Wikipedia-Cohere set of [Big ANN Benchmarks](https://github.com/harsha-simhadri/big-ann-benchmarks/blob/main/benchmark/datasets.py): [`wikipedia_query.bin`](https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_query.bin) and the first 10,000,000 rows (30,720,000,008 bytes) of [`wikipedia_base.bin`](https://comp21storage.z5.web.core.windows.net/wiki-cohere-35M/wikipedia_base.bin), saved as `wikipedia_base_prefix10M.bin`. The whole base file is 107.5 GB, so ask the server for that byte range only. The set was made for the inner product; here the distance is cosine, and the exact answers are computed by the kit. That source states no license for the vectors, so they are not copied into this repository. A file is a 32-bit row count, a 32-bit dimension, and 32-bit floats. The names and the row ranges are in `kit/config.env`.
 
 Set `COMMIT` in `kit/config.env` to the commit to build (or `KIT_SRC` to a checkout), then run `bash kit/sums.sh`. A label is one step:
 
