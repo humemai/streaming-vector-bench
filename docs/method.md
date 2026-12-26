@@ -27,7 +27,7 @@ After the load, the driver tries the values of one effort grid on queries that a
 - Recall@10 at every checkpoint, against exact search over the rows that are live at that moment.
 - Search p50 and p99 back to back at the checkpoints, when nothing else runs in the library.
 - Search p50 and p99 in the stream: the search call alone, while the library also handles writes and its clean-up. A wait inside the library, such as on its own lock, is part of the call.
-- Search p99 in the stream with waits, counted from the moment the search was due: it includes the wait behind a slow write or a clean-up. The limit of 100 ms is on this figure.
+- Search p99 in the stream with waits, counted from the moment the search was due: it includes the wait behind a slow write or a clean-up.
 - Add and update latency in the stream, counted the same way, and the slowest single operation.
 - CPU seconds per 1,000 operations, and the load time.
 - Memory of the library: the process's memory without what the driver held before the library was opened. The kernel's high-water mark is read for the load and for the stream. RaBitQ-Library stores its codes only, and its rebuild reads the original vectors, which stay with the test program. Those vectors are added to its memory: 293 MiB for 100,000 rows. An application that keeps them on disk would need less memory, and its rebuild would be slower.
@@ -37,15 +37,13 @@ Each Java library gets the smallest of 1, 2, 4, 8, or 12 GB with which it finish
 
 The vector form of a library follows one rule. A library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.
 
-## Limits a library has to meet
+## When a run stops early
 
-Recall@10 of at least 0.95 at every checkpoint, search p99 with waits of at most 100 ms, no operation above 1 s, the stream finished, and no deleted row returned. A library that misses one is still shown.
-
-A run stops early when an operation ends more than 30 seconds after it was due: the library cannot keep up, or one clean-up took that long. The table then says "stream not finished", and the figures of that run cover only the part before the stop. They can look better than the library is, because the slowest part is missing from them.
+There is no pass or fail: the tables show what was measured. A run stops early when an operation ends more than 30 seconds after it was due: the library cannot keep up, or one clean-up took that long. The table then says "could not keep up, stopped early", and the figures of that run cover only the part before the stop. They can look better than the library is, because the slowest part is missing from them.
 
 ## Repeats
 
-Three runs of every library and test. If a library misses a limit in some of them and meets it in others, two more runs are made. The [full tables](results.md) give the lowest and the highest run beside the median, so the spread is visible. `OUT=summary` names the runs that are still due.
+Three runs of every library and test. Two more runs are made when the first three fall on both sides of one of these lines: recall@10 of 0.95 at every checkpoint, search p99 with waits of 100 ms, 1 s for the slowest operation, the stream finished, no deleted row returned. The lines were fixed before the runs and decide only how often a test is repeated. The [full tables](results.md) give the lowest and the highest run beside the median, so the spread is visible. `OUT=summary` names the runs that are still due.
 
 ## When a run does not count
 

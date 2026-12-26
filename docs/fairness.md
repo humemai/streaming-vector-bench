@@ -8,8 +8,8 @@
 - Each library is built with its own default settings. The source of every value is in the comment above its line in `kit/settings.tsv`. Nothing is tuned.
 - Only the search effort is chosen, by the same rule, on queries that are separate from the scored ones.
 - The same limit on how busy the machine is: never more runs at once than the cores allow, at 2 CPUs for each run.
-- Three runs each, and two more when a library misses a limit in some runs and meets it in others.
-- A library that misses a limit is shown with the limit it missed.
+- Three runs each, and two more when the first three do not agree, by [one rule](method.md#repeats) for all.
+- Every library is shown, also one that could not keep up. The tables give figures and no verdict.
 
 ## What is not equal
 
@@ -35,7 +35,7 @@ Some libraries need a value that they do not give, and in a few places I left a 
 | VSAG | Vectors of length 1 with the L2 distance | A cosine distance, which stopped at recall .90 in 8 bits against .975 | Helps: VSAG keeps its 8-bit form |
 | VSAG | Memory blocks of 2 MiB | 128 MiB | Helps memory at 100,000 vectors |
 | USearch | Load with one thread | Several threads, which leave rows that no search finds ([issue 735](https://github.com/unum-cloud/usearch/issues/735)) | Hurts the load time |
-| NGT | A search follows all links of a row, the default of the C++ library | 40 links in its command line and Python tools | Mixed, one run each at 100,000 vectors: with 40 links the search p99 with waits was 3.3 ms instead of 5.7 in the write-heavy test, and 15.8 ms instead of 9.7 in the sliding-window test. It met every limit both ways |
+| NGT | A search follows all links of a row, the default of the C++ library | 40 links in its command line and Python tools | Mixed, one run each at 100,000 vectors: with 40 links the search p99 with waits was 3.3 ms instead of 5.7 in the write-heavy test, and 15.8 ms instead of 9.7 in the sliding-window test |
 | Lance | Old versions removed after 10 seconds | After two weeks | Helps disk use a lot |
 | Lance | HNSW inside one partition | "Start with IVF_RQ" for most uses | Not tested; this benchmark compares graphs where a library has one |
 | JVector | 32-bit floats | An 8-bit form, AINT8, that its documentation calls experimental | Not tested; experimental forms are left out |
@@ -44,8 +44,8 @@ Some libraries need a value that they do not give, and in a few places I left a 
 
 The tables have one line for each library. Three libraries can be used in two ways that both make sense, so I ran the second way too, at 100,000 vectors, and kept the better one:
 
-- **FAISS.** Its HNSW index is in the tables. It cannot delete, so the adapter marks dead rows and rebuilds. Its IVF index (1,024 lists) can delete. It met every limit in the write-heavy test (search p99 with waits 4 to 9 ms), but in the sliding-window test that p99 was between 285 ms and 19 s in three runs, and the limit is 100 ms.
-- **VSAG.** A delete only marks the row, which is the library's default, so memory grows with every delete. Its forced removal takes the row out of the graph and frees the memory. With it, recall@10 fell to .945 in the write-heavy test, below the limit of .95. With marks only it stayed at .965. In the sliding-window test at 100,000 vectors it is the other way around: with marks only, more than three dead rows for each live one slow the searches until they fall behind, while the forced removal keeps up (recall@10 .949 to .951, search p99 with waits 71 to 322 ms in three runs, with one of the three inside every limit). At 1,000,000 vectors the forced removal did not keep up in either test. Marks only is in the tables because it meets the limits in more of the tests.
+- **FAISS.** Its HNSW index is in the tables. It cannot delete, so the adapter marks dead rows and rebuilds. Its IVF index (1,024 lists) can delete. In the write-heavy test its search p99 with waits was 4 to 9 ms, but in the sliding-window test it was between 285 ms and 19 s in three runs.
+- **VSAG.** A delete only marks the row, which is the library's default, so memory grows with every delete. Its forced removal takes the row out of the graph and frees the memory. With it, recall@10 fell to .945 in the write-heavy test. With marks only it stayed at .965. In the sliding-window test at 100,000 vectors it is the other way around: with marks only, more than three dead rows for each live one slow the searches until they fall behind, while the forced removal keeps up (recall@10 .949 to .951, search p99 with waits 71 to 322 ms in three runs). At 1,000,000 vectors the forced removal did not keep up in either test. Marks only is in the tables because it keeps up in more of the tests.
 - **Lucene.** It shows a write to searches only after a refresh. Its documentation advises a refresh on a timer, but then the next search would miss the write, and here every write must be visible at once. So the adapter refreshes after every write. A refresh before the first search after a write gave a lowest recall@10 of .941 in one write-heavy run, against .958. With Lucene's default merge and buffer settings as well, it was .933.
 
 The adapters are checked by one conformance test before anything is measured (results against exact search, deleted rows never returned, errors instead of crashes).
