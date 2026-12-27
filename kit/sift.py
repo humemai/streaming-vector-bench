@@ -92,7 +92,7 @@ def interrupted(signum, _frame):
 
 
 if __name__ == "__main__":
-    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+    for sig in (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None)):
         if sig is not None and signal.getsignal(sig) != signal.SIG_IGN:
             signal.signal(sig, interrupted)
     main()
