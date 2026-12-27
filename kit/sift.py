@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 import signal
 import struct
 import sys
@@ -31,6 +32,8 @@ def convert(source, dest, spec):
                 if sys.byteorder != "little":
                     values.byteswap()
                 values.tofile(out)
+            out.flush()
+            os.fsync(out.fileno())
         if digest.hexdigest() != expected or dest.stat().st_size != 8 + rows * DIM * 4:
             sys.exit(f"{source}: SHA256 or converted size mismatch")
     print(f"{source.name}: {rows} rows of {DIM}, SHA256 {expected}")
@@ -53,6 +56,7 @@ def main():
         staged_queries = staged / queries.name
         convert(args.queries, staged_queries, QUERIES)
         resume = queries.exists() or queries.is_symlink()
+        convert(args.base, staged / pool.name, BASE)
         if resume:
             if queries.is_symlink() or not queries.is_file():
                 sys.exit(f"{queries} must be a regular file to resume")
@@ -60,7 +64,6 @@ def main():
             with queries.open("rb") as current:
                 if current.read(len(expected) + 1) != expected:
                     sys.exit(f"{queries} differs from the verified queries")
-        convert(args.base, staged / pool.name, BASE)
         try:
             if not resume:
                 queries.hardlink_to(staged_queries)
@@ -70,10 +73,22 @@ def main():
         except OSError as exc:
             sys.exit(f"cannot install the files in {args.directory}; use a filesystem with hard links: {exc}")
 
+        fd = os.open(args.directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+stopping = False
+
 
 def interrupted(signum, _frame):
     # Let the temporary directory unwind on terminal hangup and ordinary termination.
-    raise SystemExit(128 + signum)
+    global stopping
+    if not stopping:
+        stopping = True
+        raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
