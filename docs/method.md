@@ -1,5 +1,7 @@
 # Method
 
+This page describes release 26.12.0. See the [Cohere and SIFT protocol](paired.md) for the new repeat rule, Java limits, and reporting commands.
+
 ## The two tests
 
 The two tests are separate runs, each from a fresh load, because they ask different things: whether a library keeps up while its collection grows under many writes, and whether it stays good when its rows have been replaced many times. Both load the collection, replay a seeded stream of operations at 300 operations per second, and score ten or more checkpoints against exact answers computed beforehand. Every library gets the same stream: the same operations on the same rows in the same order. Latency is counted from the moment an operation was due, so a library that falls behind pays for it.

@@ -1,0 +1,92 @@
+# Cohere and SIFT under the same load
+
+[Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) repeats both tests from fresh builds of the indexes at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. A change in ranking may reflect the data, the metric, or the library's implementation of that metric. Compare libraries within each dataset, size, and workload.
+
+The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases/tag/26.12.0) remain a separate Cohere study. Its [repeat rule](method.md#repeats) and fixed Java heaps apply only to that release. No old run contributes to the new medians.
+
+## What counts
+
+- Each library gets three fresh runs of [each workload](method.md#the-two-tests). Only a library that finishes all six gets numbers for that dataset and size. Show the median and minimum to maximum of each set of three. Three observations give a middle value and show the observed variation. The range is not a confidence interval. A wide spread never triggers a fourth or fifth run.
+- Stop scheduling that library at that size on that dataset after the first counted early stop, crash, memory-limit failure, or returned deleted ID. Keep the failed attempt visible and mark unrun labels as skipped. A failure at 1M leaves 100K and the other dataset unaffected. Apply the same rule to the separately listed FAISS scan over 8-bit codes.
+- Replace only attempts invalidated by the [machine rules](method.md#when-a-run-does-not-count). Save the reason and the evidence before retrying the same label. The 5% threshold is for thermal throttling during measured time. Check row residency (at least 99.5%) and searches over 2 ms with a major page fault (more than one in 1,000, subject to the memory-limit and failure exceptions). Host averages alone cannot establish interference.
+- [Calibrate search effort](method.md#the-search-effort) after each build on the 1,000 tuning queries. The 0.97 recall@10 target guides effort selection. A subsequent drop in recall stays in the results. Score on 1,000 separate queries against exact neighbors of the current live rows. The scan reference does not supply the exact answers.
+
+## Why 300 operations per second and 30 seconds
+
+The question is whether a library keeps up with the same stream as its peers. We keep the original rate of **300 total operations per second**, including searches. The schedule advances every 3.33 ms even when the previous call takes longer. Adding up waits and call time exposes the cost of a slow write to the searches behind it. This is one comparison point. It gives neither a throughput ceiling nor a typical production rate.
+
+The driver stops after a paced operation finishes **more than 30 seconds after it was due**. This gives a library time to catch up after a brief pause and bounds how far behind it can fall before the driver stops the stream. A single slow call can also cross the limit. The check runs when a call returns. It cannot interrupt a hung call. Recall checks pause the schedule, and the sliding window's back-to-back delete burst is measured separately. Skipping overdue writes would change which rows the next search ought to find.
+
+Both values are study choices. In the 182 published Cohere runs across 14 libraries, excluding the scan, 12 libraries finished both tests in every repeat at 100K and eight at 1M. That leaves several libraries to compare at each size and exposes overload. Applying a stricter 15-second cutoff to the recorded waits gives the same sets. At 10 seconds, JVector also drops out at 100K. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every [published run](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) of each library and size. The stopped runs cannot tell us whether a longer allowance would have let them recover.
+
+## Settings and resources
+
+Use the [Cohere settings](paired/cohere.tsv) and [SIFT settings](paired/sift.tsv) throughout both sizes. Cohere keeps the released vector forms. On SIFT we checked the supported low-precision forms on the 100K tuning queries before timing. NGT needed float16 to reach the target. ScaNN's fixed-point L2 reordering did not support mutation, so it uses bfloat16 reordering. SIFT uses the plain SVS adapter for scalar quantization. The settings files record the index parameters and effort grids.
+
+Lucene and JVector share the same heap ceiling at each size. Leave `-Xms` unset so the JVM chooses the initial heap. Set `-Xmx` to **2 GiB at 100K and 12 GiB at 1M**, the larger of the two [previous heaps](fairness.md#what-is-not-equal) at each size. JVector previously exhausted 8 GiB at 1M. A maximum heap is a ceiling. Measure resident memory including the runtime and native allocations, and count an out-of-memory failure without raising the ceiling.
+
+| Size | JVM options for both bridges | Whole process, write-heavy | Whole process, sliding window |
+| --- | --- | --- | --- |
+| 100K | `-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 8 GiB | 8 GiB |
+| 1M | `-Xmx12g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 20 GiB | 22 GiB |
+
+The process limits include the driver and apply to every library. Set both `BK_LUCENE_JVM_OPTS` and `BK_JVECTOR_JVM_OPTS` to the corresponding string before running the label. Verify `adapter_stats_end.jvm_args` in the result. The bridge settings replace the adapter's default heap flags.
+
+Interleave datasets under **one** limit of four write-heavy runs on eight performance cores and six sliding-window runs on twelve efficiency cores. Give each run two CPUs' worth of time on its core type. Use fewer concurrent jobs when memory is tight, reserving room for mapped files and warm input rows. Rotate the order across repeats and separate memory-heavy builds. Do not overlap attempts for the same library, dataset, and size. Record actual start and end times because the jobs that overlap depend on how long earlier jobs took.
+
+## Reproduce the comparison
+
+Use the [machine and tools](method.md#machine-and-tools) from the release. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate.
+
+From the repository root in Bash, prepare six copies of the current kit in a fresh directory. Each uses the driver and adapters of the [corresponding release build](method.md#prepare-the-three-builds). The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
+
+```bash
+(
+set -eo pipefail
+mkdir paired
+for dataset in cohere sift
+do
+  for rev in 52bb8df2 1e8c63a4 0702dc71
+  do
+    commit=$(git rev-parse --verify "$rev^{commit}")
+    dir="paired/$dataset/$rev/kit"
+    mkdir -p "$dir"
+    cp kit/{*.py,config.env,run_ab.sh,sums.sh} "$dir/"
+    sed -i "s/^COMMIT=.*/COMMIT=$commit/" "$dir/config.env"
+    if [[ "$rev" != 0702dc71 ]]; then
+      sed 's/streaming-bench/churn-bench/g' kit/run_ab.sh > "$dir/run_ab.sh.new"
+      bash -n "$dir/run_ab.sh.new"
+      mv "$dir/run_ab.sh.new" "$dir/run_ab.sh"
+    fi
+    awk -v rev="$commit" '
+      FILENAME != ARGV[ARGC-1] && index($0, " commit " rev " ") { keep[$1] = 1 }
+      FILENAME == ARGV[ARGC-1] && $1 in keep' \
+      results/*/LINE "docs/paired/$dataset.tsv" > "$dir/settings.tsv"
+    test -s "$dir/settings.tsv"
+    bash "$dir/sums.sh"
+    (cd "$dir" && sha256sum -c SHA256SUMS)
+  done
+  diff <(sort "docs/paired/$dataset.tsv") <(sort paired/"$dataset"/*/kit/settings.tsv)
+done
+)
+```
+
+Unset `KIT_SRC`, `KIT_SETTINGS`, and all `KIT_ANY_*` overrides. Set `KIT_REPO="$PWD"`, `KIT_JDK` and `BK_JDK` to the JDK 25 directory, and export the JVM options above for 100K. For each copy set `KIT_DATA` to the corresponding vector directory, `KIT_METRIC` to `cos` or `l2`, and `KIT_WORK` to a fresh directory on disk specific to that dataset and revision. Export these variables and keep them the same for every step with that copy.
+
+1. Follow the [build and check steps](method.md#build-and-check) with each copy's `run_ab.sh` and the exports above. Run `build`, `data`, `truth-100k`, `truth-1m`, and `smoke` before timing. The small smoke test checks the integration and never eliminates a library.
+2. Follow the [keeper and resource limits](method.md#run-a-label) for each active copy and size. Use `paired/<dataset>/<rev>/kit` in place of `replay/<rev>/kit` and the same `KIT_WORK` used for that copy's build. Select the JVM options for that size. Start with `OUT=order` as a guide to rotation, then choose only eligible labels from `next` below.
+3. Run a label with the copy whose settings contain that library. Between attempts, check `RAN`, the log, heat, memory, and actual concurrency. Archive an invalid attempt outside the result directories with its reason before replacing it. An interrupted attempt without `RAN` has no counted result. Keep a separate log of such attempts. Never retry a counted failure.
+4. Run the following from the repository root. Change `next` to `report` for Markdown tables. The directory arguments cover all three revisions for one dataset. The printed labels are alternatives, and the tool does not know which jobs are already running. A library may have a pending label in each workload. Choose one and check again after it ends.
+
+```bash
+uv run --no-project python kit/paired.py next --dataset cohere \
+  --settings docs/paired/cohere.tsv paired/cohere/*/kit/results
+uv run --no-project python kit/paired.py next --dataset sift \
+  --settings docs/paired/sift.tsv paired/sift/*/kit/results-l2
+```
+
+## Read the report
+
+Initial p99 measures searches after loading, before writes. Call p99 measures the search itself during the stream. Scheduled p99 includes time spent waiting behind earlier calls. Mean recall includes the initial checkpoint. The report computes each run's figures first and summarizes the three runs separately for each workload.
+
+Peak and end memory use the [release accounting](method.md#what-is-measured), including original vectors a library needs the caller to keep. Peak covers load, save, stream, and final work. End is taken after asking the C allocator to release unused memory. Both subtract the driver baseline. The estimates can differ slightly in how they handle components below baseline, so end can occasionally exceed peak ([#899](https://github.com/humemai/streaming-vector-bench/issues/899)). Use the process measurements for machine capacity planning.

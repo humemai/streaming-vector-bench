@@ -1,0 +1,15 @@
+hnswlib	hnswlib	{"M":16,"ef_construction":200}	form=32-bit
+usearch	usearch	{"dtype":"bf16","connectivity":16,"expansion_add":128}	form=16-bit
+ngt	ngt	{"object":"f16","edges":10,"epsilon_build":0.1}	grid=1.0:1.02:1.05:1.08:1.1:1.15:1.2:1.3:1.5:1.75:2.0:2.5:3.0:4.0:5.0:6.0:8.0:10.0:14.0:20.0,form=16-bit
+scann	scann	{"reorder":"bfloat16"}	grid=1:2:4:8:12:16:24:32:48:64:96:128:192:256:384:512:768:1024:2048:5000,form=4-bit + 16-bit
+lucene	lucene	{"format":"sq","encoding":"UNSIGNED_BYTE","M":16,"beam_width":100,"rescore":false}	form=8-bit
+faiss	faiss	{"index":"hnswsq","M":32,"ef_construction":40,"rerank_k":0,"rebuild_dead_frac":0.1}	form=8-bit
+qdrant	qdrant	{"m":16,"ef_construct":100,"quantization":"tq8only","rescore":false}	form=8-bit
+rabitq	rabitq	{"nbits":8,"M":16,"ef_construction":200,"num_clusters":16,"rebuild_dead_frac":0.1,"rebuild_batch":0}	form=8-bit
+vsag	vsag	{"base":"sq8","rerank":"none","max_degree":64,"ef_construction":400,"remove_batch":0}	form=8-bit
+diskann3	diskann3	{"repr":"scalar","bits":8,"R":28,"max_degree":32,"L_build":100,"alpha":1.2,"scalar_std":2.0}	form=8-bit
+lance	lance	{"quantization":"sq8","m":20,"ef_construction":150,"partitions":1,"nprobes":1,"rescore":false,"optimize_every":20}	form=8-bit
+jvector	jvector	{"repr":"full","M":32,"beam_width":100,"cleanup_deleted_pct":10}	form=32-bit
+svs	svs	{"repr":"sq8","R":32,"L_build":200}	so=libbk_svs_plain.so,form=8-bit
+faiss-flat	faiss	{"index":"ivfsq","nlist":1,"train_n":100000,"rerank_k":0}	reference,form=8-bit
+zvec	zvec	{"quantize":"int8","M":50,"ef_construction":500}	form=8-bit

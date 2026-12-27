@@ -376,7 +376,8 @@ def cell(values, digits):
 
 
 def report(libs, runs, excluded, dataset):
-    print(f"# {dataset.capitalize()} ({DATASETS[dataset][0]})\n")
+    title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
+    print(f"# {title}\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [
         "Library",
