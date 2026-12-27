@@ -9,6 +9,7 @@ one per pending workload. Never overlap attempts for the same dataset, library a
 """
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -224,8 +225,6 @@ def identity(row, label, lib, size, mix, dataset):
 
 def outcome(row, marker):
     """A low recall or a missed target remains a measurement, even when it varies between runs."""
-    if marker in FAILURES[:2]:
-        return marker
     ops = row["ops"]
     done = count(row["ops_done"], "ops_done")
     aborted = count(row["aborted_at_op"], "aborted_at_op")
@@ -310,6 +309,14 @@ def read(folder, lib, size, mix, dataset):
     require(marker in ("result", *FAILURES), f"unknown RAN marker {marker!r}")
     env = (folder / "env.txt").read_text()
     binary = build(folder, lib, size, mix, DATASETS[dataset][0], env)
+    if lib.adapter in ("lucene", "jvector"):
+        heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
+        options = f"{heap} -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+        recorded = [s for s in env.splitlines() if s.startswith("JVM options SHA256 ")]
+        # Completed runs from the original launcher have jvm_args in the JSON instead.
+        if recorded or marker in FAILURES[:2]:
+            digest = hashlib.sha256(options.encode()).hexdigest()
+            require(recorded == [f"JVM options SHA256 {digest}"], "unverified Java launch options")
     if marker in FAILURES[:2]:
         # A kill can interrupt the JSON write. Only the marker and provenance count.
         return Attempt(binary, None, marker, ()), 0

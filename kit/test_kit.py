@@ -714,3 +714,25 @@ def test_trial_label_does_not_block_study(tmp_path, study):
     (folder / "result.jsonl").write_text("bad")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [(folder.name, "trial override")]
+
+
+@pytest.mark.parametrize("adapter", ["lucene", "jvector"])
+@pytest.mark.parametrize("marker", ["program failed", "killed by the memory limit"])
+def test_failed_java_attempt_requires_launch_evidence(tmp_path, adapter, marker):
+    lib = paired.Library(adapter, adapter, "{}", {})
+    folder = paired_run(tmp_path, lib, "write", 1, marker=marker)
+    env = folder / "env.txt"
+    original = env.read_text()
+    for opts in (
+        None,
+        b"-Xmx12g -XX:ActiveProcessorCount=2 -XX:+UseG1GC",
+        b"-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC",
+    ):
+        if opts is not None:
+            env.write_text(original + f"JVM options SHA256 {hashlib.sha256(opts).hexdigest()}\n")
+        if opts and opts.startswith(b"-Xmx2g "):
+            runs, excluded = paired.collect([tmp_path], {adapter: lib}, "cohere")
+            assert not excluded and runs[folder.name].failure == marker
+        else:
+            with pytest.raises(ValueError, match="unverified Java launch"):
+                paired.collect([tmp_path], {adapter: lib}, "cohere")

@@ -156,6 +156,13 @@ timed() { # line library mix n ops pool truth span : a counted run
     { date -Is; echo "label $OUT commit $COMMIT cpus $allowed"; echo "line $line"; echo "light sleep: $sleep_held"
       echo "cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown)"
       echo "KIT overrides: $(env | grep -o '^KIT_[A-Za-z0-9_]*' | sort | tr '\n' ' ')"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo
+      # A crash can leave no JSON. Record the bridge override before launch, without logging arbitrary option values.
+      case "${ADAPTER[$l]}" in
+          lucene|jvector)
+              local opt_name="BK_${ADAPTER[$l]^^}_JVM_OPTS" digest
+              digest=$(printf '%s' "${!opt_name:-}" | sha256sum)
+              printf 'JVM options SHA256 %s\n' "${digest%% *}" ;;
+      esac
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 8>&- 9>&- & mon=$!
