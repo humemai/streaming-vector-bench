@@ -39,11 +39,10 @@ int main() {
 
   for (int i = 0; i < 100; ++i)
     check(bk_update(h, 0, edited) == BK_OK, "identical update");
-  check(bk_remove(h, n - 1) == BK_OK, "mark");
   char stats[4096];
   size_t needed;
   check(bk_stats(h, stats, sizeof(stats), &needed) == BK_OK, "stats");
-  const auto bytes = std::to_string(n * n * sizeof(float));
+  const auto bytes = std::to_string((n + 1) * n * sizeof(float));
   check(std::string(stats).find("\"saved_full_vector_bytes\":" + bytes + ",") != std::string::npos, "incorrect saved vector size");
   check(std::string(stats).find("\"dead_rows\":1,") != std::string::npos, "identical updates left marked copies");
 
@@ -63,6 +62,6 @@ int main() {
   done = true;
   reader.join();
   check(bk_stats(h, stats, sizeof(stats), &needed) == BK_OK, "stats");
-  check(std::string(stats).find("\"relabelled_adds\":0,") == std::string::npos, "no replacement exercised");
+  check(std::string(stats).find("\"relabelled_adds\":1,") == std::string::npos, "no further replacement exercised");
   check(bk_close(h) == BK_OK, "close");
 }

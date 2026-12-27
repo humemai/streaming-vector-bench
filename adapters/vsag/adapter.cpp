@@ -32,8 +32,8 @@
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
 // remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
-// Updates: HGraph may return true without writing a small change. When the distance to the requested row stays the same,
-// repeat an accepted update with force so the codes are written without accumulating marked copies. Remove and add on refusal.
+// HGraph can accept a small edit without writing it or checking the neighbours. Relink skipped edits, just as for rejected
+// updates. With lossy codes an unchanged distance can also mean identical codes: retry in place to distinguish the two.
 // A search holds the shared lock from the live count through label translation so it cannot see the gap or lose a replaced label.
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
@@ -684,11 +684,16 @@ int bk_update(bk_index* h, uint64_t id, const float* vector) {
     if (r.value()) {
       auto after = h->index->CalcDistanceById(row, label);
       if (!after) return fail(h, BK_E_INTERNAL, "vsag distance: " + after.error().message);
-      if (before.value() == after.value()) {
-        r = h->index->UpdateVector(label, row, true);
-        if (!r) return fail(h, BK_E_INTERNAL, "vsag force update: " + r.error().message);
+      if (before.value() != after.value()) { ++h->in_place_updates; return BK_OK; }
+      // A forced write bypasses the neighbour check. If it moved the row, fall through and give it new links.
+      // Otherwise the requested row is already represented and another marked copy would just waste space.
+      auto forced = h->index->UpdateVector(label, row, true);
+      if (!forced) return fail(h, BK_E_INTERNAL, "vsag force update: " + forced.error().message);
+      if (forced.value()) {
+        auto stored = h->index->CalcDistanceById(row, label);
+        if (!stored) return fail(h, BK_E_INTERNAL, "vsag distance: " + stored.error().message);
+        if (stored.value() == before.value()) { ++h->in_place_updates; return BK_OK; }
       }
-      if (r.value()) { ++h->in_place_updates; return BK_OK; }
     }
   }
   if (int rc = remove_locked(h, id); rc != BK_OK) return rc;
