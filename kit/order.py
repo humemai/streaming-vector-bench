@@ -42,6 +42,7 @@ def main():
     ap.add_argument("--claims", required=True)
     ap.add_argument("libraries", nargs="+")
     a = ap.parse_args()
+    print("Count all runs sharing a core pool together across datasets, sizes and workloads.")
     for claim in a.claims.split(","):
         test, mem, core = claim.split(":")
         size, mix = test.split("-")

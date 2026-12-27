@@ -159,6 +159,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     local sleep_held="not held by the kit (/dev/cpu_dma_latency is not writable)"
     if [ -w /dev/cpu_dma_latency ] && exec 8> /dev/cpu_dma_latency; then printf '0000000a' >&8; sleep_held="wake-up latency held at 10 us"; fi
     { date -Is; echo "label $OUT commit $COMMIT cpus $allowed"; echo "line $line"; echo "light sleep: $sleep_held"
+      printf 'core assignments: write=%s aging=%s\n' "${CORE_write:-any}" "${CORE_aging:-any}"
       echo "cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown)"
       echo "KIT overrides: $(env | grep -o '^KIT_[A-Za-z0-9_]*' | sort | tr '\n' ' ')"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo
       # A crash can leave no JSON. Record the bridge override before launch, without logging arbitrary option values.
