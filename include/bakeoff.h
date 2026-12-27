@@ -64,8 +64,8 @@
  *   - bk_build, bk_save, bk_close and bk_load run alone: no other call on that handle runs beside them.
  *   - bk_add, bk_update, bk_remove, bk_search, bk_stats are called one at a time, never two at once on one handle (the adapter needs no
  *     lock between them), unless the adapter claims "search_beside_write" (next rule). `run` calls them from the driver thread; `beside`
- *     and `conformance` also search from a second thread, so an adapter must not tie a handle to the thread that made it. They may use their own
- *     worker threads inside the call (at most `threads` of bk_open).
+ *     and `conformance` also search from a second thread, so an adapter must not tie a handle to the thread that made it. They may use
+ *     worker threads of their own inside the call (how many: "Threads inside the adapter and CPU" below).
  *   - "search_beside_write": true (optional, default false): bk_search may run while ONE bk_add, bk_update or bk_remove runs on another
  *     thread, and two bk_search calls may run at once. The library must say so itself: the adapter cites the line of its documentation or
  *     code next to the capability. Without it `streaming-bench beside` holds one reader-writer lock around the calls, and the wait for the lock is

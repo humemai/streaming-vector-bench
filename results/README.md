@@ -5,7 +5,7 @@ One folder for each counted run: `result.jsonl` (all figures), `env.txt` (settin
 The files are written by the kit and copied here by script, which takes out paths of the machine and changes no figure:
 
 ```sh
-uv run --no-project python -I kit/publish.py kit/results --into results  # several results folders may be given
+uv run --no-project python kit/publish.py kit/results --into results  # several folders may be given, with --machine to choose the machine.json
 ```
 
 VSAG ran under the name `vsag-marks`, to tell it from a second way of using it that was tried first. Its folders have the name `vsag`; inside the files the first name can still appear.

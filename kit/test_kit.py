@@ -269,3 +269,24 @@ def test_publish_takes_out_paths_and_changes_no_figure(tmp_path):
     (run_dir / "env.txt").write_text("data in /x/y/z\n")
     with pytest.raises(SystemExit, match="has a path"):
         publish.copy(run_dir, tmp_path / "again")
+    with pytest.raises(SystemExit, match="the same without their paths"):
+        publish.cleaned({"/x/a": 3, "/x/b": 5})
+
+
+def test_publish_takes_counted_runs_and_the_machine(tmp_path, monkeypatch):
+    held = "sleep: not held by the kit (/dev/cpu_dma_latency is not writable)\n"
+    for folder, env in (("a", held + "KIT_ANY_CPUS=1\n"), ("b", held)):
+        d = tmp_path / folder / "x-1m-write-r1"
+        d.mkdir(parents=True)
+        (d / "RAN").write_text("result\n")
+        (d / "env.txt").write_text(env)
+        (tmp_path / folder / "build").mkdir()
+        (tmp_path / folder / "build" / "machine.json").write_text(json.dumps({"build": folder}))
+    call = ["publish.py", str(tmp_path / "a"), str(tmp_path / "b"), "--into", str(tmp_path / "out")]
+    monkeypatch.setattr("sys.argv", call)
+    with pytest.raises(SystemExit, match="different build/machine.json"):
+        publish.main()
+    monkeypatch.setattr("sys.argv", [*call, "--machine", str(tmp_path / "b" / "build" / "machine.json")])
+    publish.main()
+    assert (tmp_path / "out" / "x-1m-write-r1" / "env.txt").read_text() == held
+    assert json.loads((tmp_path / "out" / "build" / "machine.json").read_text()) == {"build": "b"}
