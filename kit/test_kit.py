@@ -666,12 +666,23 @@ def test_paired_refuses_duplicate_counted_labels(tmp_path, study):
         paired.collect([tmp_path, other], study, "cohere")
 
 
-@pytest.mark.parametrize("heap", ["-Xmx2g", "-Xmx1g", "-Xmx2g -Xms2g"])
+@pytest.mark.parametrize(
+    "heap",
+    [
+        "-Xmx2g",
+        "-Xmx1g",
+        "-Xmx2g -Xms2g",
+        "-Xmx2g -XX:MaxHeapSize=4g",
+        "-Xmx2g -XX:+UseParallelGC",
+        "-Xmx2g -XX:ActiveProcessorCount=1",
+    ],
+)
 def test_paired_checks_the_common_java_heap(tmp_path, heap):
     settings = tmp_path / "study.tsv"
     settings.write_text("lucene\tlucene\t{}\tform=8-bit\n")
     study = paired.settings(settings)
-    stats = {"jvm_args": f"-XX:ActiveProcessorCount=2 {heap}", "borrowed_bytes": 1 << 20}
+    flags = "--add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED -Xrs -XX:-UsePerfData -XX:UseAVX=2"
+    stats = {"jvm_args": f"{flags} {heap} -XX:ActiveProcessorCount=2 -XX:+UseG1GC", "borrowed_bytes": 1 << 20}
     paired_run(tmp_path, study["lucene"], "write", 1, adapter_stats_end=stats)
     if heap == "-Xmx2g":
         runs, _ = paired.collect([tmp_path], study, "cohere")
@@ -686,3 +697,20 @@ def test_paired_refuses_legacy_heap_settings(tmp_path):
     settings.write_text('lucene\tlucene\t{"heap_mb":1024}\tform=8-bit\n')
     with pytest.raises(ValueError, match="Java heaps"):
         paired.settings(settings)
+
+
+@pytest.mark.parametrize("marker", ["program failed", "killed by the memory limit"])
+def test_failed_attempt_can_leave_partial_json(tmp_path, study, marker):
+    folder = paired_run(tmp_path, study["a"], "write", 1, marker=marker)
+    (folder / "result.jsonl").write_bytes(b'{"aborted_at_op":0,')
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert runs[folder.name].failure == marker and not excluded
+    assert all(not label.startswith("a-100k-") for label in paired.schedule(study, runs))
+
+
+def test_trial_label_does_not_block_study(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 4)
+    (folder / "env.txt").write_text("KIT overrides: KIT_ANY_MEM")
+    (folder / "result.jsonl").write_text("bad")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [(folder.name, "trial override")]

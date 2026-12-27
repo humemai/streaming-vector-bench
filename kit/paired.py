@@ -9,7 +9,6 @@ one per pending workload. Never overlap attempts for the same dataset, library a
 """
 
 import argparse
-import contextlib
 import json
 import math
 import re
@@ -186,7 +185,19 @@ def identity(row, label, lib, size, mix, dataset):
     if lib.adapter in ("lucene", "jvector"):
         flags = row["adapter_stats_end"]["jvm_args"].split()
         heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
-        require([x for x in flags if x.startswith(("-Xms", "-Xmx"))] == [heap], "unexpected JVM heap")
+        # These are the fixed x86 bridge options and the entire study override. Accepting
+        # extra flags would also allow aliases such as -XX:MaxHeapSize to override -Xmx.
+        expected_flags = [
+            "--add-modules=jdk.incubator.vector",
+            "--enable-native-access=ALL-UNNAMED",
+            "-Xrs",
+            "-XX:-UsePerfData",
+            "-XX:UseAVX=2",
+            heap,
+            "-XX:ActiveProcessorCount=2",
+            "-XX:+UseG1GC",
+        ]
+        require(flags == expected_flags, "unexpected JVM heap or options")
     truth = row["truth"]
     match(
         truth,
@@ -299,14 +310,15 @@ def read(folder, lib, size, mix, dataset):
     require(marker in ("result", *FAILURES), f"unknown RAN marker {marker!r}")
     env = (folder / "env.txt").read_text()
     binary = build(folder, lib, size, mix, DATASETS[dataset][0], env)
-    file = folder / "result.jsonl"
-    lines = file.read_text().splitlines() if file.is_file() else []
-    require(len(lines) <= 1 and (lines or marker in FAILURES[:2]), "expected one result JSON line")
-    row = parse(lines[0]) if lines else {}
-    if lines:
-        identity(row, folder.name, lib, size, mix, dataset)
+    if marker in FAILURES[:2]:
+        # A kill can interrupt the JSON write. Only the marker and provenance count.
+        return Attempt(binary, None, marker, ()), 0
+    lines = (folder / "result.jsonl").read_text().splitlines()
+    require(len(lines) == 1, "expected one result JSON line")
+    row = parse(lines[0])
+    identity(row, folder.name, lib, size, mix, dataset)
     failure = outcome(row, marker)
-    measured = marker == "result" and not row["violations_deleted_returned"] and "KIT_ANY_" not in env
+    measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
     share = heat_share(folder, row, env) if measured else 0
@@ -326,6 +338,9 @@ def collect(folders, libs, dataset):
         require(root.is_dir(), f"missing result directory {root}")
         for ran in sorted(root.glob("*/RAN")):
             folder = ran.parent
+            if "KIT_ANY_" in (folder / "env.txt").read_text():
+                excluded.append((folder.name, "trial override"))
+                continue
             require(folder.name in known, f"unexpected label {folder.name}")
             lib, size, mix = known[folder.name]
             try:
@@ -333,19 +348,17 @@ def collect(folders, libs, dataset):
             except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
                 raise ValueError(f"{folder.name}: {exc}") from exc
             attempts[folder] = attempt, share
-    # Historical counting supplies disk and trial exclusions. Keep diagnostics off scheduler stdout.
-    with contextlib.redirect_stdout(sys.stderr):
-        counted = summary.counted(folders)
     runs, builds, inputs = {}, {}, {}
     for folder, (attempt, share) in attempts.items():
         label = folder.name
-        if counted.get(label) != folder:
-            reason = "trial override" if "KIT_ANY_" in (folder / "env.txt").read_text() else "disk waits"
-            excluded.append((label, reason))
+        if attempt.failure not in FAILURES[:2] and summary.read_from_disk(folder) > summary.FROM_DISK:
+            excluded.append((label, "disk waits"))
             continue
         if share > heat.LIMIT:
             excluded.append((label, "heat above 5%"))
             continue
+        if label in runs:
+            sys.exit(f"{label} has a counted run in two folders")
         lib, size, mix = known[label]
         require(builds.setdefault(lib, attempt.build) == attempt.build, f"{label}: build changed")
         if attempt.truth:

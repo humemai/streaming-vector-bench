@@ -36,7 +36,7 @@ Interleave datasets under **one** limit of four write-heavy runs on eight perfor
 
 ## Reproduce the comparison
 
-Use the [machine and tools](method.md#machine-and-tools) from the release. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate.
+Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires separate performance and efficiency core groups and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate.
 
 From the repository root in Bash, prepare six copies of the current kit in a fresh directory. Each uses the driver and adapters of the [corresponding release build](method.md#prepare-the-three-builds). The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
 
