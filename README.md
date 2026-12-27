@@ -85,7 +85,7 @@ Why some libraries fall behind, and what I chose for them, is in [libraries](doc
 | zvec | 16-bit | 0.9703 | 787.5 | 2,868.6 | 7,368 | 0.9741 | 23,741.2 | 30,036.4 | 6,668 | 1,236.2 | 3 + 3 | sliding window: could not keep up, stopped early |
 | vsag | 8-bit | 0.9680 | 2.7 | 191.6 | 1,877 | 0.9710 | 25,191.4 | 30,001.5 | 1,508 | 1,049.6 | 3 + 5 | sliding window: could not keep up, stopped early (4 of 5 runs) |
 | scann | 4-bit + 16-bit | 0.9658 | 68.8 | 776.2 | 12,331 | 0.9715 | 28,511.5 | 30,009.8 | 11,597 | 418.8 | 3 + 3 | sliding window: could not keep up, stopped early |
-| lucene | 8-bit | 0.9587 | 11.3 | 343.8 | 10,011 | 0.9719 | 29,258.4 | 30,003.5 | 6,253 | 233.0 | 2 + 3 | sliding window: could not keep up, stopped early |
+| lucene | 8-bit | 0.9568 | 8.0 | 348.4 | 10,096 | 0.9719 | 29,258.4 | 30,003.5 | 6,253 | 209.3 | 5 + 3 | sliding window: could not keep up, stopped early |
 | lance | 32-bit | 0.9719 | 29,327.0 | 30,025.0 | 8,792 | 0.9734 | 29,262.2 | 30,040.3 | 8,118 | 553.9 | 3 + 3 | write-heavy: could not keep up, stopped early; sliding window: could not keep up, stopped early |
 | faiss-flat (reference) | 8-bit | 0.9926 | 29,702.4 | 30,013.8 | 874 | 0.9900 | 29,756.4 | 30,048.7 | 874 | 2.6 | 3 + 3 | write-heavy: could not keep up, stopped early; sliding window: could not keep up, stopped early |
 <!-- /table -->
