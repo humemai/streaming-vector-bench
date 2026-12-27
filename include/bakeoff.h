@@ -102,10 +102,12 @@
  *
  * Stats: bk_stats writes one JSON object (UTF-8, NUL terminated) into buf. Free-form keys that explain a run: bytes the adapter says it
  * holds ("bytes_held"), code width ("code_bits"), segments, graph degree, number of threads, background work done. The driver stores it
- * with each checkpoint and never interprets it. If cap is too small the call returns BK_E_ARG and sets *needed to the size required.
- * One key is read, and only when an adapter can tell: "saved_full_vector_bytes", how many of the bytes that bk_save writes for the index as it
+ * with each checkpoint. If cap is too small the call returns BK_E_ARG and sets *needed to the size required.
+ * "saved_full_vector_bytes" tells how many of the bytes that bk_save writes for the index as it
  * is now are full-precision (16 or 32 bit) vectors. The driver asks right after a save and records it beside the size; without the key the
  * figure is "not measured". An adapter never guesses it.
+ * "last_search_effort" (optional) reports the actual effort sent to the library when the adapter adjusts it for deleted rows.
+ * The fresh control reads it after searching the aged index and requests that value on the fresh index, which has no deleted rows.
  * ---------------------------------------------------------------------------------------------------------------------------------------
  */
 #ifndef BAKEOFF_H

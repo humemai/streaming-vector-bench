@@ -24,8 +24,6 @@ Some libraries can be used in more than one way. The tables have one line for ea
 
 DiskANN3 is loaded by inserting the rows one by one with 2 threads. The version tested also has a faster way to build a whole graph at once (`pipnn`), which is off by default and is not used here, so its load time could be shorter.
 
-VSAG's `UpdateVector` keeps the old vector and reports success when the new one is nearly the same (their distances differ by less than 0.001). No update in these tests is that small: a write-heavy update brings the vector of another text, and the smallest of the 97,382 updates in the sliding window has a distance of 0.0024. So this does not happen here, but it matters for an application that makes small changes.
-
 DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.
 
 The rule for the vector form: a library starts with its 8-bit form. If no search effort reaches recall .97 right after the load, it takes its next wider form (16 bit, then 32 bit). Build values stay the library's defaults. What happens to recall while the vectors change is the result, and nothing is tuned for it.
@@ -41,6 +39,16 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 | SVS | .947 | 16-bit floats |
 | NGT | .922 | 16-bit floats |
 | USearch | .861 | 16-bit floats |
+
+## Adapter corrections after 26.12.0
+
+VSAG's `UpdateVector` keeps the old vector and reports success when the new one is nearly the same (their distances differ by less than 0.001). No update in these tests is that small: a write-heavy update brings the vector of another text, and the smallest of the 97,382 updates in the sliding window has a distance of 0.0024. So this does not happen here, but it matters for an application that makes small changes.
+
+With the scalar and floating-point forms of HGraph, the adapter retries an accepted update with `force_update=true` if the distance to the requested vector stayed the same. If that retry changes the distance, it removes and reinserts the row to rebuild its links. This avoids marking extra copies for identical writes. The adapter always removes and reinserts the row when VSAG declines an update or when the index uses the fused `rabitq8` form.
+
+Searches wait through the whole update, including label changes. The saved vector byte count includes marked rows when the save retains them.
+
+In the sliding-window control, the driver now reads the actual `ef_search` used by RaBitQ-Library on the aged index and passes it to the fresh index. In `aging.fresh_control`, `effort` is the matched value and `requested_effort` is the original request. In 26.12.0, the fresh index received the original request even when dead rows raised the aged index's search effort. The published tables use neither this control nor the saved vector byte count.
 
 ## Reading the memory figures
 

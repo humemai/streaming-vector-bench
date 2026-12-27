@@ -32,9 +32,9 @@
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
 // remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
-// Updates: UpdateVector without force, as vsag's documentation (index_lifecycle.md) says: it rewrites the vector in place when no neighbour is nearer to the
-// new vector than the old one is, and refuses otherwise; when the two are nearly the same (squared distance below 0.001) it keeps the old one and says true; then the adapter removes and adds, two calls
-// with nothing between them in the order of the caller. HGraph declares SUPPORT_UPDATE_VECTOR_CONCURRENT; the stream sends one operation at a time, so no search reads the row then.
+// HGraph can accept a small edit without writing it or checking the neighbours. Relink skipped edits, just as for rejected
+// updates. With lossy codes an unchanged distance can also mean identical codes: retry in place to distinguish the two.
+// A search holds the shared lock from the live count through label translation so it cannot see the gap or lose a replaced label.
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
 // force remove takes its exclusive lock against searches. The adapter guards what it adds: the label maps and the error text.
@@ -284,8 +284,18 @@ struct bk_index {
     tags.set(id, tag);
   }
   std::shared_mutex labels_mu;        // searches read the label maps while a write changes them
-  std::shared_mutex fused_mu;         // rabitq8 only: a write runs alone (see Threads at the top)
-  std::atomic<int> fused_writers{0};  // a search waits while one is queued: glibc lets new readers pass a waiting writer
+  std::shared_mutex search_mu;
+  std::atomic<int> waiting_writers{0};  // glibc lets new readers pass a waiting writer
+  std::unique_lock<std::shared_mutex> exclude_searches(bool needed) {
+    std::unique_lock<std::shared_mutex> lock(search_mu, std::defer_lock);
+    if (needed) {
+      ++waiting_writers;
+      try { lock.lock(); }
+      catch (...) { --waiting_writers; throw; }
+      --waiting_writers;
+    }
+    return lock;
+  }
   std::atomic<bool> used_fresh{false};  // a fresh label was made or loaded: an unmapped one of 2^62 and up is not a row's id
 };
 
@@ -597,15 +607,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   GUARD_END(h)
 }
 
-int bk_add(bk_index* h, uint64_t id, const float* vector) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  GUARD_BEGIN
-  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
-  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
-  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
-  if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
-  std::lock_guard<FairMutex> writing(h->write_mu);
+// The caller holds write_mu and excludes searches for a replacement or a fused index.
+static int add_locked(bk_index* h, uint64_t id, const float* vector) {
   if (h->index->CheckIdExist(h->label_of(id))) return fail(h, BK_E_EXISTS, "id is live");
   // the id's own label is taken while its old row is still stored
   const bool fresh = h->pending_set.count((int64_t)id) != 0;
@@ -613,8 +616,6 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (fresh) h->used_fresh = true;  // before the row is there for a search to find
   std::vector<float> normalized;
   auto part = rows(h, 1, &label, unit(h, vector, 1, normalized));
-  std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
-  if (h->fused()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
   auto r = h->index->Add(part);  // the lock stays until the label maps know the row
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag add: " + r.error().message);
   if (!r.value().empty()) return fail(h, BK_E_INTERNAL, "vsag add rejected the row");
@@ -628,51 +629,12 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
     ++h->relabelled_adds;
   }
   return BK_OK;
-  GUARD_END(h)
 }
 
-int bk_update(bk_index* h, uint64_t id, const float* vector) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  GUARD_BEGIN
-  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
-  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
-  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
-  uint32_t tag = 0;
-  {
-    std::lock_guard<FairMutex> writing(h->write_mu);
-    const int64_t label = h->label_of(id);
-    if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-    tag = h->tags.get(id);
-    if (!h->fused()) {
-      std::vector<float> normalized;
-      auto r = h->index->UpdateVector(label, rows(h, 1, &label, unit(h, vector, 1, normalized)), false);
-      if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag update: " + r.error().message);
-      if (r.value()) { ++h->in_place_updates; return BK_OK; }
-    }
-  }
-  // the new vector is too far from the old one: vsag's documentation (index_lifecycle.md) says to remove and add
-  if (int rc = bk_remove(h, id); rc != BK_OK) return rc;
-  if (int rc = bk_add(h, id, vector); rc != BK_OK) return rc;
-  if (tag != 0) {
-    std::lock_guard<FairMutex> writing(h->write_mu);
-    h->retag(id, tag);
-  }
-  return BK_OK;
-  GUARD_END(h)
-}
-
-int bk_remove(bk_index* h, uint64_t id) {
-  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
-  GUARD_BEGIN
-  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
-  std::lock_guard<FairMutex> writing(h->write_mu);
+static int remove_locked(bk_index* h, uint64_t id) {
   const int64_t label = h->label_of(id);
   if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
-  std::unique_lock<std::shared_mutex> alone(h->fused_mu, std::defer_lock);
-  if (h->fused()) { ++h->fused_writers; alone.lock(); --h->fused_writers; }
   auto r = h->index->Remove(label, vsag::RemoveMode::MARK_REMOVE);
-  if (alone.owns_lock()) alone.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag remove: " + r.error().message);
   if (r.value() != 1) return fail(h, BK_E_INTERNAL, "vsag removed " + std::to_string(r.value()) + " rows");
   --h->tag_rows[h->tags.get(id)];
@@ -684,6 +646,70 @@ int bk_remove(bk_index* h, uint64_t id) {
   h->pending.push_back(label);
   h->pending_set.insert(label);
   return BK_OK;
+}
+
+int bk_add(bk_index* h, uint64_t id, const float* vector) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
+  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
+  if (!h->built) return fail(h, BK_E_STATE, "the codes are trained in bk_build: add before build is not supported");
+  std::lock_guard<FairMutex> writing(h->write_mu);
+  auto alone = h->exclude_searches(h->fused());
+  return add_locked(h, id, vector);
+  GUARD_END(h)
+}
+
+int bk_update(bk_index* h, uint64_t id, const float* vector) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (!vector) return fail(h, BK_E_ARG, "vector is NULL");
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
+  if (!finite_vec(vector, h->dim)) return fail(h, BK_E_ARG, "a vector has a non-finite component");
+  if (h->cosine && !has_length(vector, h->dim)) return fail(h, BK_E_ARG, "a zero vector under cosine");
+  std::lock_guard<FairMutex> writing(h->write_mu);
+  auto alone = h->exclude_searches(true);
+  const int64_t label = h->label_of(id);
+  if (!h->built || !h->index->CheckIdExist(label)) return fail(h, BK_E_NOT_FOUND, "id is not live");
+  const uint32_t tag = h->tags.get(id);
+  if (!h->fused()) {
+    std::vector<float> normalized;
+    auto row = rows(h, 1, &label, unit(h, vector, 1, normalized));
+    auto before = h->index->CalcDistanceById(row, label);
+    if (!before) return fail(h, BK_E_INTERNAL, "vsag distance: " + before.error().message);
+    auto r = h->index->UpdateVector(label, row, false);
+    if (!r) return fail(h, BK_E_INTERNAL, "vsag update: " + r.error().message);
+    if (r.value()) {
+      auto after = h->index->CalcDistanceById(row, label);
+      if (!after) return fail(h, BK_E_INTERNAL, "vsag distance: " + after.error().message);
+      if (before.value() != after.value()) { ++h->in_place_updates; return BK_OK; }
+      // A forced write bypasses the neighbour check. If it moved the row, fall through and give it new links.
+      // Otherwise the requested row is already represented and another marked copy would just waste space.
+      auto forced = h->index->UpdateVector(label, row, true);
+      if (!forced) return fail(h, BK_E_INTERNAL, "vsag force update: " + forced.error().message);
+      if (forced.value()) {
+        auto stored = h->index->CalcDistanceById(row, label);
+        if (!stored) return fail(h, BK_E_INTERNAL, "vsag distance: " + stored.error().message);
+        if (stored.value() == before.value()) { ++h->in_place_updates; return BK_OK; }
+      }
+    }
+  }
+  if (int rc = remove_locked(h, id); rc != BK_OK) return rc;
+  if (int rc = add_locked(h, id, vector); rc != BK_OK) return rc;
+  if (tag != 0) h->retag(id, tag);
+  return BK_OK;
+  GUARD_END(h)
+}
+
+int bk_remove(bk_index* h, uint64_t id) {
+  if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
+  GUARD_BEGIN
+  if (id >= h->id_limit()) return fail(h, BK_E_ARG, "id too large (below 2^62)");
+  std::lock_guard<FairMutex> writing(h->write_mu);
+  auto alone = h->exclude_searches(h->fused());
+  return remove_locked(h, id);
   GUARD_END(h)
 }
 
@@ -697,6 +723,8 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
   if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
   *out_n = 0;
   if (h->cosine && !has_length(query, h->dim)) return fail(h, BK_E_ARG, "a zero query under cosine");
+  while (h->waiting_writers.load()) std::this_thread::yield();
+  std::shared_lock<std::shared_mutex> beside(h->search_mu);
   if (!h->built || h->index->GetNumElements() == 0) return BK_OK;
   size_t ef = std::max<size_t>((size_t)std::min(effort, 1e7), k);
   auto q = vsag::Dataset::Make();
@@ -710,13 +738,7 @@ static int search_rows(bk_index* h, const float* query, uint32_t k, double effor
     const float ratio = (float)h->tag_rows[*tag] / (float)std::max<int64_t>(1, h->index->GetNumElements());
     return h->index->KnnSearch(q, k, how, std::make_shared<OwnerFilter>(h, *tag, std::min(ratio, 1.0f)));
   };
-  std::shared_lock<std::shared_mutex> beside(h->fused_mu, std::defer_lock);
-  if (h->fused()) {
-    while (h->fused_writers.load()) std::this_thread::yield();
-    beside.lock();
-  }
   auto r = search();
-  if (beside.owns_lock()) beside.unlock();
   if (!r.has_value()) return fail(h, BK_E_INTERNAL, "vsag search: " + r.error().message);
   const auto& res = r.value();
   uint32_t n = (uint32_t)std::min<int64_t>(res->GetDim(), k);
@@ -787,11 +809,14 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   const int bits = h->prm.base.rfind("sq8", 0) == 0 || h->prm.base == "rabitq8" ? 8 : h->prm.base.rfind("sq4", 0) == 0 ? 4 : h->prm.base == "fp16" ? 16 : 32;
   // the full-precision rows that bk_save writes: the exact copy (params rerank), and the walked rows themselves with base fp16 or fp32
   const uint64_t width = (h->prm.rerank == "fp32" ? 4 : h->prm.rerank == "fp16" ? 2 : 0) + (h->prm.base == "fp32" ? 4 : h->prm.base == "fp16" ? 2 : 0);
-  const uint64_t full = (h->built ? (uint64_t)h->index->GetNumElements() : 0) * h->dim * width;
+  // bk_save flushes pending removals except when the marks themselves are saved.
+  const uint64_t saved_rows = (h->built ? (uint64_t)h->index->GetNumElements() : 0) + (h->marks_only() ? h->pending.size() : 0);
+  const uint64_t full = saved_rows * h->dim * width;
   std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->fused() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_update_lock\":true,\"adapter_add_remove_lock\":" + (h->fused() ? "true" : "false") +
+                  ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"in_place_updates\":" + std::to_string(h->in_place_updates) + ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"dead_rows\":" + std::to_string(h->pending.size()) + ",\"full_cleanups\":" + std::to_string(h->remove_batches) +

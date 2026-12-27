@@ -106,6 +106,8 @@ Why some libraries fall behind, and what I chose for them, is in [libraries](doc
 
 DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Library, ScaNN, SVS, USearch, VSAG, zvec, and an exact scan with FAISS as a reference line. Where a library can be used in more than one way, the tables show one of them, and [fairness](docs/fairness.md#other-ways-that-were-tried) says what the other gave. Versions, vector forms, how each one changes its data, and what is not in the test: [libraries](docs/libraries.md).
 
+[Adapter corrections after 26.12.0](docs/libraries.md#adapter-corrections-after-26120) cover small VSAG updates, simultaneous searches, and saved vector sizes, plus the search effort in RaBitQ-Library's fresh-index comparison. The published tables are unchanged.
+
 ## How the comparison is kept fair
 
 Within a test: same rows, same stream, same pace, same kind of core, 2 CPUs and 2 threads, same recall target. Each library is built with its own default settings (the source of every value is in `kit/settings.tsv`); only the search effort is chosen, on queries that are not scored. Not everything is equal: vector forms differ, the adapters are mine, and some libraries are Java. Details: [fairness](docs/fairness.md).

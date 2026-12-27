@@ -290,6 +290,17 @@ impl Stream {
     }
 }
 
+/// A search can cost extra candidates on an index with removed rows. Use its actual beam width on the fresh index too.
+fn control_effort(stats: &Value, requested: f64) -> Result<f64, String> {
+    match stats.get("last_search_effort") {
+        None => Ok(requested),
+        Some(value) => value
+            .as_f64()
+            .filter(|&e| e > 0.0 && e.is_finite())
+            .ok_or_else(|| format!("invalid last_search_effort: {value}")),
+    }
+}
+
 /// The aging verdict: the aged index against a fresh one over the same live rows. Both are searched at the same effort with the same scored
 /// queries, alternately (aged, fresh, aged, fresh) so that nothing else separates them; mean search time is from the idle passes.
 fn fresh_control(
@@ -318,11 +329,19 @@ fn fresh_control(
         while fresh.maintain(20_000)? {}
     }
     let (mut ra, mut rf, mut ta, mut tf) = (vec![], vec![], vec![], vec![]);
+    let mut matched = None;
     for _ in 0..2 {
         let (r, l) = recall_on(aged, qs, truth, effort, 3)?;
+        let actual = control_effort(&as_json(&aged.stats()?), effort)?;
+        if matched.replace(actual).is_some_and(|prev| prev != actual) {
+            return Err("aged search effort changed during the fresh control".into());
+        }
         ra.push(r);
         ta.extend(l);
-        let (r, l) = recall_on(&fresh, qs, truth, effort, 3)?;
+        let (r, l) = recall_on(&fresh, qs, truth, actual, 3)?;
+        if control_effort(&as_json(&fresh.stats()?), actual)? != actual {
+            return Err("fresh search effort differs from aged search effort".into());
+        }
         rf.push(r);
         tf.extend(l);
     }
@@ -334,7 +353,7 @@ fn fresh_control(
     let out = json!({
         "aged_recall": aged_recall, "fresh_recall": fresh_recall, "aged_minus_fresh": aged_recall - fresh_recall,
         "aged_mean_search_us": aged_us, "fresh_mean_search_us": fresh_us, "aged_over_fresh_search_time": aged_us / fresh_us.max(1e-9),
-        "fresh_build_s": build_s, "rows": ids.len(), "effort": effort,
+        "fresh_build_s": build_s, "rows": ids.len(), "effort": matched, "requested_effort": effort,
         "note": "one fresh index over the live rows at the end of the stream; outside every limit; its memory is not in peak_stream; aged and fresh are searched alternately, two rounds",
         "process_anon_kib_with_both_open": anon,
     });
@@ -1314,6 +1333,14 @@ mod tests {
     use super::*;
 
     const GRID: [f64; 6] = [10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+
+    #[test]
+    fn fresh_control_matches_adjusted_effort_only_when_reported() {
+        assert_eq!(control_effort(&json!({"dead_rows": 10}), 1.2).unwrap(), 1.2);
+        let aged = json!({"last_search_effort": 112});
+        assert_eq!(control_effort(&aged, 100.0).unwrap(), 112.0);
+        assert!(control_effort(&json!({"last_search_effort": 0}), 100.0).is_err());
+    }
 
     /// The effort found, and the values tried, for a recall that is a step at `at`.
     fn step(at: f64, low: f64, high: f64, target: f64) -> (f64, f64, bool, Vec<f64>) {
