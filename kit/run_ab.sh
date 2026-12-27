@@ -140,6 +140,11 @@ watch_load() { # one line a minute: seconds, cores busy with other work, loadavg
 
 timed() { # line library mix n ops pool truth span : a counted run
     local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
+    case "${ADAPTER[$l]}" in
+        lucene|jvector)
+            [[ -z "${_JAVA_OPTIONS:-}" && -z "${JAVA_TOOL_OPTIONS:-}" && -z "${JDK_JAVA_OPTIONS:-}" ]] ||
+                refuse "unset _JAVA_OPTIONS, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS before timing Java" 4 ;;
+    esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
@@ -156,6 +161,13 @@ timed() { # line library mix n ops pool truth span : a counted run
     { date -Is; echo "label $OUT commit $COMMIT cpus $allowed"; echo "line $line"; echo "light sleep: $sleep_held"
       echo "cpu.max $(cat "$cg/cpu.max" 2> /dev/null || echo unknown), memory.max $(cat "$cg/memory.max" 2> /dev/null || echo unknown)"
       echo "KIT overrides: $(env | grep -o '^KIT_[A-Za-z0-9_]*' | sort | tr '\n' ' ')"; cat /proc/loadavg; grep -E 'MemTotal|MemAvailable' /proc/meminfo
+      # A crash can leave no JSON. Record the bridge override before launch, without logging arbitrary option values.
+      case "${ADAPTER[$l]}" in
+          lucene|jvector)
+              local opt_name="BK_${ADAPTER[$l]^^}_JVM_OPTS" digest
+              digest=$(printf '%s' "${!opt_name:-}" | sha256sum)
+              printf 'JVM options SHA256 %s\n' "${digest%% *}" ;;
+      esac
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 8>&- 9>&- & mon=$!

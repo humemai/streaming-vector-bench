@@ -4,7 +4,7 @@ Which vector search library stays fast, small, and accurate when its vectors kee
 
 14 libraries that run inside your own program, no database servers.
 
-Every library runs in one process, on the CPU, through the same two tests at 100,000 and 1,000,000 vectors of 768 numbers:
+Each library runs in one process on the CPU. The two tests start with 100,000 or 1,000,000 vectors.
 
 - **Write-heavy**: a stream that is mostly adds, updates, and deletes, with a few searches between them.
 - **Sliding window** (long use; `aging` in the files): a collection of constant size whose oldest rows are replaced by new ones, with some updates between them and one burst of deletes halfway. At 100,000 vectors the rows are replaced about three times over; at 1,000,000 vectors a little more than half of them are replaced, so that test says less about very long use. See [the method](docs/method.md).
@@ -30,6 +30,8 @@ Most well-known benchmarks build an index once and then only search it. Some cha
 I found no other study that runs this many published libraries through the same adds, updates, and deletes, and also reports memory. Others go further in size (up to a billion vectors) and in the number of data sets. Details and sources: [related work](docs/related-work.md).
 
 ## Results
+
+These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets and reports a library only after three complete runs of each workload at that size.
 
 One table for each size, with both tests side by side. After the load, each library gets the lowest search effort that reaches recall@10 of 0.97. That effort then stays the same, and the tables show the recall and the times that came out while the vectors changed.
 
@@ -124,11 +126,13 @@ You can [regenerate the tables](docs/method.md#regenerate-the-tables) from the 1
 
 For a separate run, take bytes 0 through 1,280,000,007 of [the BIGANN base](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/base.1B.u8bin) as `base_prefix10M.u8bin` and the full [public queries](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/query.public.10K.u8bin) as `query.public.10K.u8bin`. Keep the original headers. The converter checks both files against the SHA256 hashes of these downloads and widens the 128 unsigned bytes per row to float32 without scaling or normalization. Allow about 5.2 GB for the converted files on a filesystem that supports hard links. An interruption can leave a partial copy in a `.sift-stage-*` directory. Check the available space before retrying and keep any directory still in use. If conversion stops after installing the queries, repeat the same command. It reuses the query file only when every byte matches the verified conversion and the base file is absent.
 
-From the repository root, use a fresh work directory on disk and keep these exports for all steps. Replace the settings path with the absolute path of your SIFT settings file.
+For a local SIFT trial, use a fresh work directory on disk and keep these exports for all steps. To reproduce the [three-run comparison](docs/paired.md#reproduce-the-comparison), follow that guide after conversion.
 
 ```bash
 export KIT_METRIC=l2 KIT_DATA="$HOME/sift-data" KIT_WORK="$HOME/sift-work" KIT_SRC="$PWD"
-export KIT_SETTINGS="$HOME/sift-settings.tsv"
+export KIT_SETTINGS="$PWD/docs/paired/sift.tsv"
+export BK_LUCENE_JVM_OPTS="-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+export BK_JVECTOR_JVM_OPTS="$BK_LUCENE_JVM_OPTS"
 uv run --no-project python -I kit/sift.py base_prefix10M.u8bin query.public.10K.u8bin "$KIT_DATA"
 OUT=data bash kit/run_ab.sh
 ```
@@ -152,9 +156,9 @@ systemd-run --user --scope -p "AllowedCPUs=$(cat /sys/devices/cpu_core/cpus)" \
   env OUT=hnswlib-100k-write-r1 bash kit/run_ab.sh
 ```
 
-For sliding window use `cpu_atom` in place of `cpu_core`. For 1m start `keep-1m` and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Follow the [timing and concurrency rules](docs/method.md#run-a-label) and start labels in the printed order within each test.
+For sliding window use `cpu_atom` in place of `cpu_core`. For 1m change `-Xmx2g` to `-Xmx12g` in both JVM exports, start `keep-1m`, and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Such local trials use `core any` and are outside the paired comparison. Follow the [timing and concurrency rules](docs/method.md#run-a-label) and start labels in the printed order within each test.
 
-Run `OUT=summary bash kit/run_ab.sh` and repeat the labels still due under the [repeat rule](docs/method.md#repeats). L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Summarize each metric separately.
+L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Use [the paired reporter](docs/paired.md#reproduce-the-comparison) on study runs with the common Java limits and separate datasets. The `summary` step follows the [original repeat rule](docs/method.md#repeats).
 
 ## Limits
 

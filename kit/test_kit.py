@@ -11,6 +11,7 @@ from pathlib import Path
 
 import heat
 import order
+import paired
 import publish
 import pytest
 import sift
@@ -465,3 +466,356 @@ def test_publish_takes_counted_runs_and_the_machine(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "out" / "build" / "machine.json").read_text()) == {"build": "b"}
     with pytest.raises(SystemExit, match="has runs already"):
         publish.main()
+
+
+@pytest.fixture
+def study(tmp_path):
+    settings = tmp_path / "study.tsv"
+    settings.write_text("a\ta\t{}\tform=32-bit\nscan\ta\t{}\treference,form=8-bit\n")
+    return paired.settings(settings)
+
+
+def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_ms=0, **changes):
+    """Write a small fixture in the timed kit's format, with one full record or an empty failed run."""
+    name = f"{lib.name}-100k-{mix}-r{rep}"
+    folder = root / name
+    folder.mkdir()
+    metric, dim = paired.DATASETS[dataset]
+    ops, rows = paired.STREAMS["100k", mix]
+    count = 11 if mix == "write" else 13
+    line = lib.line("100k", mix, metric, "local")
+    env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
+    env += "cpu.max 200000 100000, memory.max 8589934592\nrows in memory at the end: yes (fixture)\n"
+    (folder / "LINE").write_text(line + "\n")
+    (folder / "RAN").write_text(marker + "\n")
+    if marker in ("program failed", "killed by the memory limit"):
+        (folder / "env.txt").write_text(env)
+        return folder
+    checks = [
+        {"ckpt": i, "op": i * ops // (count - 1), "recall": 0.9 if i else 0.99, "idle_p99_us": rep * 1000}
+        for i in range(count)
+    ]
+    truth = {
+        "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": mix, "n": 100000, "ops": ops,
+        "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
+        "scored_queries": 1000, "first_tune_query": 500, "tune_queries": 1000,
+        "settle_ops": None if mix == "write" else 18000, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
+    }  # fmt: skip
+    record = row(
+        arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=mix,
+        seed=3, rate=300.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
+        adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
+        effort_grid=list(map(float, lib.grid().split(","))),
+        effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
+        checkpoints=checks, recall_min=0.9, target_met=rep != 3, truth=truth, stream_start_unix_s=100,
+        vectors_borrowed=True, vectors_caller_must_keep_bytes_after_load=1 << 20, vectors_caller_must_keep_bytes_end=1 << 20,
+        adapter_stats_load={"borrowed_bytes": 1 << 20}, adapter_stats_end={"borrowed_bytes": 1 << 20},
+        search={"n": 1000, "p99_us": rep * 2000, "sched_p99_us": rep * 4000, "over_2ms_with_major_fault": 0},
+    )  # fmt: skip
+    record["mem"]["library_end_trimmed"] = {"total_kib": 50 * 1024}
+    (folder / "result.jsonl").write_text(json.dumps(record | changes) + "\n")
+    (folder / "heat.tsv").write_text(f"100\t0\n200\t{heat_ms}\n")
+    env += f"package throttled in the measured time: {heat_ms / 1000:.1f} s of 100.0 s ({heat_ms / 1000:.2f}%)\n"
+    (folder / "env.txt").write_text(env)
+    return folder
+
+
+def test_paired_needs_six_completions_and_keeps_scan_separate(tmp_path, study, capsys):
+    for lib in study.values():
+        for rep in (1, 2, 3):
+            paired_run(tmp_path, lib, "write", rep)
+        for rep in (1, 2):
+            paired_run(tmp_path, lib, "aging", rep)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded
+    assert list(paired.schedule(study, runs))[:2] == ["a-100k-aging-r3", "scan-100k-aging-r3"]
+    paired.report(study, runs, excluded, "cohere")
+    partial = capsys.readouterr().out
+    assert "Pending: a-100k-aging-r3" in partial and "Initial p99" not in partial
+    for lib in study.values():
+        paired_run(tmp_path, lib, "aging", 3)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert all("-1m-" in label for label in paired.schedule(study, runs))
+    paired.report(study, runs, excluded, "cohere")
+    libraries, scan = plain(capsys.readouterr().out).split("## Scan reference")
+    assert "| a | 100k | write-heavy |" in libraries and "| scan |" not in libraries
+    assert "| scan | 100k | sliding window |" in scan and "| a |" not in scan
+    assert "2.000 (1.000 to 3.000) | 4.000 (2.000 to 6.000) | 8.000 (4.000 to 12.000)" in libraries
+    assert "0.9900 (0.9900 to 0.9900) | 0.9082" in libraries
+    assert "101.0 (101.0 to 101.0) | 51.0 (51.0 to 51.0)" in libraries
+
+
+@pytest.mark.parametrize(
+    "marker,changes,reason",
+    [
+        ("result", {"aborted_at_op": 20, "ops_done": 20}, "stopped early"),
+        ("result", {"violations_deleted_returned": 1}, "deleted ID returned"),
+        ("a deleted row came back", {"violations_deleted_returned": 1}, "deleted ID returned"),
+        ("program failed", {}, "program failed"),
+        ("killed by the memory limit", {}, "killed by the memory limit"),
+    ],
+)
+def test_paired_failure_stops_both_workloads_for_one_size(tmp_path, study, capsys, marker, changes, reason):
+    for rep in (1, 2, 3):
+        paired_run(tmp_path, study["a"], "write", rep)
+    paired_run(tmp_path, study["a"], "aging", 1, marker=marker, **changes)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    labels = list(paired.schedule(study, runs))
+    assert not any(x.startswith("a-100k-") for x in labels)
+    assert "a-1m-write-r1" in labels and "scan-100k-aging-r1" in labels
+    paired.report(study, runs, excluded, "cohere")
+    text = capsys.readouterr().out
+    assert f"Failed: a-100k-aging-r1 ({reason})" in text
+    assert "Skipped: a-100k-aging-r2, a-100k-aging-r3" in text
+    assert "Initial p99" not in text
+
+
+def test_paired_excludes_infrastructure_faults_and_keeps_the_same_label_due(tmp_path, study, capsys):
+    bad = paired_run(tmp_path, study["a"], "write", 1, heat_ms=5001)
+    assert "(5.00%)" in (bad / "env.txt").read_text()
+    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    paired_run(tmp_path, study["a"], "aging", 1, search=disk)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs
+    assert dict(excluded) == {"a-100k-write-r1": "heat above 5%", "a-100k-aging-r1": "disk waits"}
+    assert list(paired.schedule(study, runs))[:2] == ["a-100k-write-r1", "a-100k-aging-r1"]
+    assert not capsys.readouterr().out
+
+
+def test_paired_counts_the_threshold_and_memory_limit_exception(tmp_path, study):
+    paired_run(tmp_path, study["a"], "write", 1, heat_ms=5000)
+    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    d = paired_run(tmp_path, study["a"], "aging", 1, search=disk)
+    with (d / "env.txt").open("a") as out:
+        out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert len(runs) == 2 and not excluded
+
+
+@pytest.mark.parametrize("change", ["metric", "dim", "rate", "grid", "params", "queries", "build", "line", "heat"])
+def test_paired_refuses_inconsistent_runs(tmp_path, study, change):
+    paired_run(tmp_path, study["a"], "aging", 1)
+    folder = paired_run(tmp_path, study["a"], "write", 1)
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    if change == "metric":
+        record["metric"] = "l2"
+    elif change == "dim":
+        record["truth"]["dim"] = 128
+    elif change == "rate":
+        record["rate"] = 200
+    elif change == "grid":
+        record["effort_grid"] = [10]
+    elif change == "params":
+        record["params"]["M"] = 1
+    elif change == "queries":
+        record["truth"]["queries"] = "f" * 16
+    elif change == "build":
+        env = folder / "env.txt"
+        env.write_text(env.read_text().replace("1" * 64, "3" * 64))
+    elif change == "line":
+        line = folder / "LINE"
+        line.write_text(line.read_text().replace("rate 300", "rate 200"))
+    elif change == "heat":
+        (folder / "heat.tsv").write_text("100\t0\n200\t50\n")
+    file.write_text(json.dumps(record) + "\n")
+    with pytest.raises(ValueError, match=folder.name):
+        paired.collect([tmp_path], study, "cohere")
+
+
+@pytest.mark.parametrize("text", ["", "{}\n{}", "{", "null", '{"a":NaN}', '{"x":1,"x":2}', '{"x":1e999}'])
+def test_paired_rejects_bad_json_before_scheduling(tmp_path, study, text):
+    folder = paired_run(tmp_path, study["a"], "aging", 1)
+    (folder / "result.jsonl").write_text(text)
+    with pytest.raises(ValueError, match=folder.name):
+        paired.collect([tmp_path], study, "cohere")
+
+
+def test_paired_accepts_sift_only_under_its_own_metric_and_refuses_extra_labels(tmp_path, study):
+    paired_run(tmp_path, study["a"], "write", 1, dataset="sift")
+    runs, _ = paired.collect([tmp_path], study, "sift")
+    assert list(paired.schedule(study, runs))[:2] == ["a-100k-write-r2", "a-100k-aging-r1"]
+    with pytest.raises(ValueError, match="LINE"):
+        paired.collect([tmp_path], study, "cohere")
+    paired_run(tmp_path, study["a"], "write", 4, dataset="sift")
+    with pytest.raises(ValueError, match="unexpected label"):
+        paired.collect([tmp_path], study, "sift")
+
+
+def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_path, study, capsys):
+    trial = paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
+    with (trial / "env.txt").open("a") as out:
+        out.write("KIT overrides: KIT_ANY_HEAT\n")
+    partial = tmp_path / "a-100k-aging-r1"
+    partial.mkdir()
+    (partial / "result.jsonl").write_text("")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [(trial.name, "trial override")]
+    paired.main(["next", "--dataset", "cohere", "--settings", str(tmp_path / "study.tsv"), str(tmp_path)])
+    output = capsys.readouterr()
+    assert output.out.splitlines()[:2] == ["a-100k-write-r1", "a-100k-aging-r1"]
+    assert "Never overlap" in output.err
+
+
+def test_paired_refuses_duplicate_counted_labels(tmp_path, study):
+    other = tmp_path / "other"
+    other.mkdir()
+    for folder in (tmp_path, other):
+        paired_run(folder, study["a"], "write", 1)
+    with pytest.raises(SystemExit, match="two folders"):
+        paired.collect([tmp_path, other], study, "cohere")
+
+
+@pytest.mark.parametrize(
+    "heap",
+    [
+        "-Xmx2g",
+        "-Xmx1g",
+        "-Xmx2g -Xms2g",
+        "-Xmx2g -XX:MaxHeapSize=4g",
+        "-Xmx2g -XX:+UseParallelGC",
+        "-Xmx2g -XX:ActiveProcessorCount=1",
+    ],
+)
+def test_paired_checks_the_common_java_heap(tmp_path, heap):
+    settings = tmp_path / "study.tsv"
+    settings.write_text("lucene\tlucene\t{}\tform=8-bit\n")
+    study = paired.settings(settings)
+    flags = "--add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED -Xrs -XX:-UsePerfData -XX:UseAVX=2"
+    stats = {"jvm_args": f"{flags} {heap} -XX:ActiveProcessorCount=2 -XX:+UseG1GC", "borrowed_bytes": 1 << 20}
+    paired_run(tmp_path, study["lucene"], "write", 1, adapter_stats_end=stats)
+    if heap == "-Xmx2g":
+        runs, _ = paired.collect([tmp_path], study, "cohere")
+        assert "lucene-100k-write-r1" in runs
+    else:
+        with pytest.raises(ValueError, match="JVM heap"):
+            paired.collect([tmp_path], study, "cohere")
+
+
+def test_paired_refuses_legacy_heap_settings(tmp_path):
+    settings = tmp_path / "study.tsv"
+    settings.write_text('lucene\tlucene\t{"heap_mb":1024}\tform=8-bit\n')
+    with pytest.raises(ValueError, match="Java heaps"):
+        paired.settings(settings)
+
+
+@pytest.mark.parametrize("marker", ["program failed", "killed by the memory limit"])
+def test_failed_attempt_can_leave_partial_json(tmp_path, study, marker):
+    folder = paired_run(tmp_path, study["a"], "write", 1, marker=marker)
+    (folder / "result.jsonl").write_bytes(b'{"aborted_at_op":0,')
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert runs[folder.name].failure == marker and not excluded
+    assert all(not label.startswith("a-100k-") for label in paired.schedule(study, runs))
+
+
+def test_trial_label_does_not_block_study(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 4)
+    (folder / "env.txt").write_text("KIT overrides: KIT_ANY_MEM")
+    (folder / "result.jsonl").write_text("bad")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [(folder.name, "trial override")]
+
+
+@pytest.mark.parametrize("adapter", ["lucene", "jvector"])
+@pytest.mark.parametrize("marker", ["program failed", "killed by the memory limit"])
+def test_failed_java_attempt_requires_launch_evidence(tmp_path, adapter, marker):
+    lib = paired.Library(adapter, adapter, "{}", {})
+    folder = paired_run(tmp_path, lib, "write", 1, marker=marker)
+    env = folder / "env.txt"
+    original = env.read_text()
+    for opts in (
+        None,
+        b"-Xmx12g -XX:ActiveProcessorCount=2 -XX:+UseG1GC",
+        b"-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC",
+    ):
+        if opts is not None:
+            env.write_text(original + f"JVM options SHA256 {hashlib.sha256(opts).hexdigest()}\n")
+        if opts and opts.startswith(b"-Xmx2g "):
+            runs, excluded = paired.collect([tmp_path], {adapter: lib}, "cohere")
+            assert not excluded and runs[folder.name].failure == marker
+        else:
+            with pytest.raises(ValueError, match="unverified Java launch"):
+                paired.collect([tmp_path], {adapter: lib}, "cohere")
+
+
+def test_final_heat_check_without_ran_is_reported_beside_replacement(tmp_path, study):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    hot = paired_run(archive, study["a"], "write", 1, heat_ms=5001)
+    (hot / "RAN").unlink()
+    cold = paired_run(tmp_path, study["a"], "write", 1)
+    live = paired_run(tmp_path, study["a"], "aging", 1)
+    (live / "RAN").unlink()
+    (live / "env.txt").write_text("running")
+    (live / "result.jsonl").write_text("{")
+    runs, excluded = paired.collect([tmp_path, archive], study, "cohere")
+    assert list(runs) == [cold.name]
+    assert excluded == [(hot.name, "heat above 5%")]
+
+
+def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study):
+    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [(d.name, "disk waits")]
+    assert d.name in paired.schedule(study, runs)
+    with (d / "env.txt").open("a") as out:
+        out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and runs[d.name].failure == "stopped early"
+
+
+def test_completed_java_run_with_unparseable_diagnostics(tmp_path):
+    lib = paired.Library("lucene", "lucene", "{}", {})
+    opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+    error = '{"stats_error":"first line\nsecond line"}'
+    folder = paired_run(
+        tmp_path,
+        lib,
+        "write",
+        1,
+        adapter_stats_load=error,
+        adapter_stats_end=error,
+        vectors_borrowed=False,
+        vectors_caller_must_keep_bytes_after_load=0,
+        vectors_caller_must_keep_bytes_end=0,
+    )
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["checkpoints"][1]["adapter_stats"] = error
+    file.write_text(json.dumps(record))
+    with (folder / "env.txt").open("a") as out:
+        out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
+    runs, excluded = paired.collect([tmp_path], {"lucene": lib}, "cohere")
+    assert not excluded and runs[folder.name].values[6:8] == (100, 50)
+
+
+def test_paired_rejects_bad_checkpoint_stats_for_borrowed_vectors(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1)
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["checkpoints"][1]["adapter_stats"] = "invalid"
+    file.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="invalid statistics for borrowed vectors"):
+        paired.collect([tmp_path], study, "cohere")
+
+
+def test_java_stats_failure_uses_launch_evidence(tmp_path):
+    lib = paired.Library("jvector", "jvector", "{}", {})
+    opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+    error = {"stats_error": "statistics unavailable"}
+    folder = paired_run(
+        tmp_path, lib, "write", 1, adapter_stats_load=error, adapter_stats_end=error, ops_done=10, aborted_at_op=10
+    )
+    with pytest.raises(ValueError, match="unverified Java launch"):
+        paired.collect([tmp_path], {"jvector": lib}, "cohere")
+    with (folder / "env.txt").open("a") as out:
+        out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
+    runs, excluded = paired.collect([tmp_path], {"jvector": lib}, "cohere")
+    assert not excluded and runs[folder.name].failure == "stopped early"
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["adapter_stats_load"] = {"jvm_args": "-Xmx1g"}
+    file.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="JVM heap"):
+        paired.collect([tmp_path], {"jvector": lib}, "cohere")
