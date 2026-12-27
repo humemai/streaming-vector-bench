@@ -37,26 +37,32 @@ int main() {
   check(bk_update(h, 0, edited) == BK_OK, "update");
   check(nearest(edited) < 1e-8f, "small update was skipped");
 
+  for (int i = 0; i < 100; ++i)
+    check(bk_update(h, 0, edited) == BK_OK, "identical update");
+  check(bk_remove(h, n - 1) == BK_OK, "mark");
   char stats[4096];
   size_t needed;
   check(bk_stats(h, stats, sizeof(stats), &needed) == BK_OK, "stats");
-  const auto bytes = std::to_string((n + 1) * n * sizeof(float));
-  check(std::string(stats).find("\"saved_full_vector_bytes\":" + bytes + ",") != std::string::npos, "marked row missing from save size");
+  const auto bytes = std::to_string(n * n * sizeof(float));
+  check(std::string(stats).find("\"saved_full_vector_bytes\":" + bytes + ",") != std::string::npos, "incorrect saved vector size");
+  check(std::string(stats).find("\"dead_rows\":1,") != std::string::npos, "identical updates left marked copies");
+
+  // Row 0 moves beside row 1 and back. Both positions beat row 1 for the same query.
+  float moved[n] = {0, 1.1f}, query[n] = {1.2f, 1.15f};
 
   std::atomic<bool> started{false}, done{false};
   std::thread reader([&] {
     do {
-      nearest(rows);
+      nearest(query);
       started = true;
     } while (!done);
   });
   while (!started) std::this_thread::yield();
-  // Keep the entire graph, including old versions, smaller than the degree limit.
-  for (int i = 0; i < 16; ++i) {
-    edited[1] += 0.001f;
-    check(bk_update(h, 0, edited) == BK_OK, "replacement");
-  }
+  for (int i = 0; i < 16; ++i)
+    check(bk_update(h, 0, i % 2 ? edited : moved) == BK_OK, "replacement");
   done = true;
   reader.join();
+  check(bk_stats(h, stats, sizeof(stats), &needed) == BK_OK, "stats");
+  check(std::string(stats).find("\"relabelled_adds\":0,") == std::string::npos, "no replacement exercised");
   check(bk_close(h) == BK_OK, "close");
 }

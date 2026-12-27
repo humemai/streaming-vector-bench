@@ -44,7 +44,7 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 
 VSAG's `UpdateVector` keeps the old vector and reports success when the new one is nearly the same (their distances differ by less than 0.001). No update in these tests is that small: a write-heavy update brings the vector of another text, and the smallest of the 97,382 updates in the sliding window has a distance of 0.0024. So this does not happen here, but it matters for an application that makes small changes.
 
-The adapter now checks whether the distance to the requested vector changed. If it stayed the same or VSAG declined the update, the adapter removes the old row and adds the replacement. Searches wait through the whole update, including label changes. The saved vector byte count includes marked rows when the save retains them.
+If VSAG reports success but the distance to the requested vector stays the same, the adapter now repeats the write in place with `force_update=true`. This avoids accumulating marked copies of identical rows. If VSAG declines the update, the adapter removes the old row and adds the replacement. Searches wait through the whole update, including label changes. The saved vector byte count includes marked rows when the save retains them.
 
 In the sliding-window control, the driver now reads the actual `ef_search` used by RaBitQ-Library on the aged index and passes it to the fresh index. In `aging.fresh_control`, `effort` is the matched value and `requested_effort` is the original request. In 26.12.0, the fresh index received the original request even when dead rows raised the aged index's search effort. The published tables use neither this control nor the saved vector byte count.
 

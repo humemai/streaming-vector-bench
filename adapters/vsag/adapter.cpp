@@ -32,8 +32,8 @@
 // the graph) is the exception: vsag's other split layout cannot add to a built index without the full vectors, and the fused one has no force
 // remove. So its deletes are never followed by a batch, whatever remove_batch says: the marked rows stay in memory until a rebuild (there is none), a re-added id
 // takes a new label, and bk_save writes the marks to marks.txt, which bk_load applies again.
-// Updates: HGraph may return true without writing a small change. Compare the distance to the requested row before and after the
-// call. If it did not change (also possible with quantization), or the library refused, remove and add under one exclusive lock.
+// Updates: HGraph may return true without writing a small change. When the distance to the requested row stays the same,
+// repeat an accepted update with force so the codes are written without accumulating marked copies. Remove and add on refusal.
 // A search holds the shared lock from the live count through label translation so it cannot see the gap or lose a replaced label.
 // Threads: searches run beside adds and removes ("search_beside_write"). The library says so itself: HGraph declares SUPPORT_SEARCH_CONCURRENT,
 // SUPPORT_ADD_SEARCH_CONCURRENT and SUPPORT_ADD_SEARCH_DELETE_CONCURRENT (src/algorithm/hgraph/hgraph_build.cpp at the commit in PIN), and a
@@ -684,7 +684,11 @@ int bk_update(bk_index* h, uint64_t id, const float* vector) {
     if (r.value()) {
       auto after = h->index->CalcDistanceById(row, label);
       if (!after) return fail(h, BK_E_INTERNAL, "vsag distance: " + after.error().message);
-      if (before.value() != after.value()) { ++h->in_place_updates; return BK_OK; }
+      if (before.value() == after.value()) {
+        r = h->index->UpdateVector(label, row, true);
+        if (!r) return fail(h, BK_E_INTERNAL, "vsag force update: " + r.error().message);
+      }
+      if (r.value()) { ++h->in_place_updates; return BK_OK; }
     }
   }
   if (int rc = remove_locked(h, id); rc != BK_OK) return rc;
@@ -806,7 +810,8 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   std::string s = "{\"saved_full_vector_bytes\":" + std::to_string(full) + ",\"code_bits\":" + std::to_string(bits) + ",\"base\":\"" + h->prm.base + "\",\"rerank\":\"" + h->prm.rerank +
                   "\",\"elements\":" + std::to_string(h->built ? h->index->GetNumElements() : 0) +
                   ",\"max_degree\":" + std::to_string(h->prm.max_degree) + ",\"ef_construction\":" + std::to_string(h->prm.ef_construction) +
-                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_write_lock\":" + (h->fused() ? "true" : "false") + ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
+                  ",\"force_removes\":" + std::to_string(h->force_removes) + ",\"adapter_update_lock\":true,\"adapter_add_remove_lock\":" + (h->fused() ? "true" : "false") +
+                  ",\"remove_batch\":" + std::to_string(h->prm.remove_batch) + ",\"graph_type\":\"" + h->prm.graph_type + "\",\"block_bytes\":" + std::to_string(kBlockBytes) +
                   ",\"remove_batches\":" + std::to_string(h->remove_batches) + ",\"removes_pending\":" + std::to_string(h->pending.size()) +
                   ",\"in_place_updates\":" + std::to_string(h->in_place_updates) + ",\"relabelled_adds\":" + std::to_string(h->relabelled_adds) +
                   ",\"dead_rows\":" + std::to_string(h->pending.size()) + ",\"full_cleanups\":" + std::to_string(h->remove_batches) +
