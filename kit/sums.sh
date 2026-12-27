@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 if compgen -G "results/*/RAN" > /dev/null || compgen -G "results-l2/*/RAN" > /dev/null; then echo "sums: runs exist here, the kit does not change under them" >&2; exit 2; fi
-sha256sum config.env run_ab.sh settings.tsv data.py sift.py heat.py warm.py order.py summary.py machine.py > SHA256SUMS
+sha256sum config.env run_ab.sh settings.tsv data.py sift.py heat.py warm.py order.py summary.py paired.py machine.py > SHA256SUMS
