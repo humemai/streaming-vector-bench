@@ -271,7 +271,7 @@ def full_table(runs, libs, size, test, reference=()):
         rank = (lib in reference, not rows, unfinished, p99, lib)
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
         full.append((rank, [name, count, heat(runs, lib, size, test), notes, *cells]))
-        want = MORE_RUNS if len(set(sides[:RUNS])) > 1 else RUNS
+        want = MORE_RUNS if len(set(sides)) > 1 else RUNS
         free = [f"{lib}-{size}-{test}-r{i}" for i in range(1, MORE_RUNS + 1) if i not in done]
         todo = free[: max(0, want - len(done))]  # a run that does not count may have been replaced under a later label
         if len(ran_with) > 1:

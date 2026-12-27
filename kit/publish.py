@@ -63,6 +63,8 @@ def main():
     a = p.parse_args()
     facts = machine(a.folders, a.machine)
     runs = summary.counted(a.folders)
+    if any(a.into.glob("*/RAN")):
+        sys.exit(f"publish: {a.into} has runs already: move them away first, or old and new runs would mix")
     for name, run in sorted(runs.items()):
         copy(run, a.into / name)
     (a.into / "build").mkdir(parents=True, exist_ok=True)

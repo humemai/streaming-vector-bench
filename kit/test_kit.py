@@ -210,6 +210,12 @@ def test_a_run_replaced_under_a_later_label_is_not_due(tmp_path):
     for i in (1, 2, 4):
         run(tmp_path, f"a-100k-write-r{i}", row())
     assert summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")[1] == []
+    slow = row()["search"] | {"sched_max_us": 5_000_000}
+    run(tmp_path, "b-100k-write-r1", row())
+    run(tmp_path, "b-100k-write-r2", row())
+    run(tmp_path, "b-100k-write-r3", row())
+    run(tmp_path, "b-100k-write-r4", row(search=slow))  # it ran before r3
+    assert summary.full_table(summary.counted([tmp_path]), ["b"], "100k", "write")[1] == ["b-100k-write-r5"]
 
 
 def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
@@ -297,3 +303,5 @@ def test_publish_takes_counted_runs_and_the_machine(tmp_path, monkeypatch):
     publish.main()
     assert (tmp_path / "out" / "x-1m-write-r1" / "env.txt").read_text() == held
     assert json.loads((tmp_path / "out" / "build" / "machine.json").read_text()) == {"build": "b"}
+    with pytest.raises(SystemExit, match="has runs already"):
+        publish.main()
