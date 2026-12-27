@@ -1,6 +1,7 @@
 # Limits
 
 - One machine and one data set (768 numbers per vector, cosine distance). Other data and dimensions can order the libraries differently.
+- The processor has AVX2 and no AVX-512. On one with AVX-512 the order can differ ([details](libraries.md#cpu-instructions)).
 - No tuning. A library with better settings for this work would do better than shown.
 - Default settings differ in how much they spend on the build, so load time and recall are not independent.
 - One process, one writer. Search while other threads write is not part of these tables, so a library whose searches go on while its writes wait gets no credit for it.

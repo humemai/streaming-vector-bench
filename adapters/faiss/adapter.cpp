@@ -493,8 +493,9 @@ void make_index(bk_index* h, size_t n) {
     case Kind::IVFRaBitQFS:
       ivf = new faiss::IndexIVFRaBitQFastScan(quantizer(nlist), d, nlist, faiss::METRIC_L2, 32, true, (uint8_t)p.rabitq_bits);
       break;
-    // 8-bit codes in IVF lists; with nlist 1 this is an exact scan of the codes with real removal (the reference line "faiss-flat")
-    case Kind::IVFSQ: ivf = new faiss::IndexIVFScalarQuantizer(quantizer(nlist), d, nlist, faiss::ScalarQuantizer::QT_8bit, faiss::METRIC_L2, false); break;
+    // 8-bit codes in IVF lists, of the difference to the list's centroid (FAISS's default); with nlist 1 the codes are of the rows themselves and
+    // this is an exact scan of them with real removal (the reference line "faiss-flat")
+    case Kind::IVFSQ: ivf = new faiss::IndexIVFScalarQuantizer(quantizer(nlist), d, nlist, faiss::ScalarQuantizer::QT_8bit, faiss::METRIC_L2, nlist > 1); break;
     case Kind::HNSWFlat: h->hnsw = new faiss::IndexHNSWFlat(d, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWSQ: h->hnsw = new faiss::IndexHNSWSQ(d, faiss::ScalarQuantizer::QT_8bit, (int)p.M, faiss::METRIC_L2); break;
     case Kind::HNSWRaBitQ: {
@@ -511,7 +512,6 @@ void make_index(bk_index* h, size_t n) {
   } else {
     h->hnsw->hnsw.efConstruction = (int)p.ef_construction;
     h->hnsw->keep_max_size_level0 = p.keep_max_size_level0;
-    h->hnsw->use_visited_hashset = true;  // a single add would otherwise clear a ntotal-byte visited table
     h->index.reset(h->hnsw);
   }
 }
@@ -654,7 +654,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   train_n = std::min<size_t>(train_n, n);
   auto train_row = [&](size_t i) { return (size_t)((double)i * (double)n / (double)train_n); };
   // a tiny sample is padded to 256 rows by repeating rows, on both paths below
-  const bool minmax = h->prm.kind == Kind::HNSWSQ || h->prm.kind == Kind::IVFSQ, mean = h->prm.kind == Kind::HNSWRaBitQ;
+  // (IVF with more than one list needs the rows themselves, for its k-means)
+  const bool minmax = h->prm.kind == Kind::HNSWSQ || (h->prm.kind == Kind::IVFSQ && h->nlist_used == 1), mean = h->prm.kind == Kind::HNSWRaBitQ;
   if (!h->index->is_trained && (minmax || mean)) {
     // SQ8 keeps only the range of each dimension (RS_minmax) and RaBitQ only the centre, so the same rows are read one at a time and given to
     // train() as two rows (minimum, maximum) or one (mean, summed in float as IndexRaBitQ::train does): no copy of the whole sample
@@ -1031,7 +1032,6 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     }
     h->rb_index->hnsw.efConstruction = (int)h->prm.ef_construction;
     h->rb_index->keep_max_size_level0 = h->prm.keep_max_size_level0;
-    h->rb_index->use_visited_hashset = true;
     h->rb_next = 0;
     const size_t room = std::max<size_t>(total + total / 8, graph_room(h, total - h->n_dead));  // so that no array moves under the lock
     reserve_graph(*h->rb_index, room);
@@ -1208,7 +1208,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
       if (h->prm.rabitq_qb > 0) st->qb = (uint8_t)h->prm.rabitq_qb;
     }
     if (h->hnsw && (dynamic_cast<faiss::IndexHNSWRaBitQ*>(h->hnsw) != nullptr) != (h->prm.kind == Kind::HNSWRaBitQ)) return fail(nullptr, BK_E_ARG, "params.index does not match the saved index");
-    if (h->hnsw) { h->hnsw->use_visited_hashset = true; h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
+    if (h->hnsw) { h->hnsw->hnsw.efConstruction = (int)h->prm.ef_construction; h->hnsw->keep_max_size_level0 = h->prm.keep_max_size_level0; }
     h->live.reserve(nlive + nlive / 8);
     std::vector<std::pair<uint64_t, uint32_t>> rows;
     std::vector<float> stored;

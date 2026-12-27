@@ -8,6 +8,7 @@ from pathlib import Path
 
 import heat
 import order
+import publish
 import pytest
 import summary
 
@@ -48,12 +49,17 @@ def test_halves_split_the_heavy_libraries_and_keep_every_library():
     assert all(len(g) == 1 and len(g[0]) == len(LIBS) for g in order.rounds(LIBS, HEAVY, "100k"))
 
 
-def test_missed_limits_and_events_are_shown(tmp_path):
-    run(tmp_path, "a-100k-write-r1", row(recall_min=0.9))
+def test_events_are_shown_and_low_recall_is_only_a_figure(tmp_path):
+    run(tmp_path, "a-100k-write-r1", row(recall_min=0.9, ops_done=5))
     run(tmp_path, "b-100k-write-r1", ran="killed by the memory limit")
     text, due = summary.full_table(summary.counted([tmp_path]), ["a", "b", "c"], "100k", "write")
     text = plain(text)
-    assert "recall below 0.95" in text and "killed by the memory limit" in text and "| c | 0 | none | not run |" in text
+    assert (
+        "recall below" not in text
+        and "| a | 1 | none | could not keep up, stopped early |" in text
+        and "killed by the memory limit" in text
+        and "| c | 0 | none | not run |" in text
+    )
     assert "| b | 1 (0 with a result) | none | killed by the memory limit |" in text
     assert due[0] == "a-100k-write-r2 a-100k-write-r3"
 
@@ -71,31 +77,52 @@ def test_vectors_left_with_the_test_program_are_counted():
     assert summary.peak("load")(row()) == 100
 
 
-def test_only_a_limit_missed_in_some_runs_asks_for_five(tmp_path):
+def test_only_runs_on_both_sides_of_the_repeat_rule_ask_for_five(tmp_path):
     for i, (load, recall) in enumerate(((5.0, 0.98), (5.0, 0.98), (6.0, 0.94)), 1):
         run(tmp_path, f"a-1m-aging-r{i}", row(load_s=load))
         run(tmp_path, f"b-1m-aging-r{i}", row(recall_min=recall))
         run(tmp_path, f"c-1m-aging-r{i}", row(recall_min=0.9))
     full, due = summary.full_table(summary.counted([tmp_path]), ["b", "c", "a"], "1m", "aging")
     assert due == ["b-1m-aging-r4 b-1m-aging-r5"]
-    full = plain(full)
-    assert "| b | 3 | none | recall below 0.95 (1 of 3 runs) |" in full
-    assert "| c | 3 | none | recall below 0.95 |" in full
-    assert full.index("| a |") < full.index("| b |")  # a library that met every limit comes first
+    assert all(f"| {x} | 3 | none | none |" in plain(full) for x in "abc")
 
 
-def test_the_short_table_has_both_tests_and_a_library_passes_only_with_both(tmp_path):
+def test_the_short_table_has_both_tests_and_a_library_that_finished_both_comes_first(tmp_path):
     for i in (1, 2, 3):
-        for lib, write, aging in (("a", 0.9, 0.98), ("b", 0.98, 0.98), ("c", 0.98, None)):
-            run(tmp_path, f"{lib}-1m-write-r{i}", row(recall_min=write))
+        for lib, write, aging in (("a", 5, 10), ("b", 10, 10), ("c", 10, None)):
+            run(tmp_path, f"{lib}-1m-write-r{i}", row(ops_done=write))
             if aging:
-                run(tmp_path, f"{lib}-1m-aging-r{i}", row(recall_min=aging))
+                run(tmp_path, f"{lib}-1m-aging-r{i}", row(ops_done=aging))
     lines = plain(summary.short_table(summary.counted([tmp_path]), ["a", "b", "c"], "1m")).splitlines()
     assert lines[0].count("write-heavy: ") == lines[0].count("sliding window: ") == 4
     assert [x.split(" | ")[0] for x in lines[2:]] == ["| b", "| a", "| c"]
-    assert lines[2].startswith("| b | yes |") and lines[2].endswith("| 3 + 3 | none |")
-    assert lines[3].startswith("| a | no |") and lines[3].endswith("| 3 + 3 | write-heavy: recall below 0.95 |")
-    assert lines[4].startswith("| c | no |") and lines[4].endswith("| 3 + 0 | sliding window: not run |")
+    assert lines[2].startswith("| b |") and lines[2].endswith("| 3 + 3 | none |")
+    assert lines[3].startswith("| a |") and lines[3].endswith(
+        "| 3 + 3 | write-heavy: could not keep up, stopped early |"
+    )
+    assert lines[4].startswith("| c |") and lines[4].endswith("| 3 + 0 | sliding window: not run |")
+
+
+def test_a_note_about_a_finished_run_does_not_move_it_behind_one_that_stopped(tmp_path):
+    for i in (1, 2, 3):
+        for test in ("write", "aging"):
+            run(tmp_path, f"a-1m-{test}-r{i}", row(ops_done=5))
+            run(tmp_path, f"b-1m-{test}-r{i}", row(target_met=False))
+    runs = summary.counted([tmp_path])
+    short = plain(summary.short_table(runs, ["a", "b"], "1m"))
+    full = plain(summary.full_table(runs, ["a", "b"], "1m", "write")[0])
+    assert "recall target not reached" in short and "recall target not reached" in full
+    assert short.index("| b |") < short.index("| a |") and full.index("| b |") < full.index("| a |")
+
+
+def test_a_finished_run_that_returned_a_deleted_row_is_one_event_and_not_unfinished(tmp_path):
+    for i in (1, 2, 3):
+        run(tmp_path, f"a-1m-write-r{i}", row(ops_done=5))
+        run(tmp_path, f"b-1m-write-r{i}", row(violations_deleted_returned=1))
+        (tmp_path / f"b-1m-write-r{i}" / "RAN").write_text("a deleted row came back\n")
+    full = plain(summary.full_table(summary.counted([tmp_path]), ["a", "b"], "1m", "write")[0])
+    assert full.index("| b |") < full.index("| a |")
+    assert "| deleted row returned |" in full and "came back" not in full
 
 
 def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(tmp_path):
@@ -104,7 +131,7 @@ def test_a_stream_that_ended_before_its_first_search_is_shown_after_the_others(t
         run(tmp_path, f"a-1m-write-r{i}", row(search=none, add=none, update=none, delete=none, ops_done=0))
         run(tmp_path, f"b-1m-write-r{i}", row(recall_min=0.9))
     full, _ = summary.full_table(summary.counted([tmp_path]), ["a", "b"], "1m", "write")
-    assert "stream not finished" in plain(full)
+    assert "could not keep up, stopped early" in plain(full)
     assert full.index("| b |") < full.index("| a |")
 
 
@@ -130,13 +157,15 @@ def test_tables_go_between_their_markers(tmp_path):
     names = {"table": ["100k", "1m"], "full": [f"{s}-{t}" for s, t in summary.TESTS]}
     for kind, page in pages.items():
         page.write_text("".join(f"<!-- {kind}:{x} -->\nold\n<!-- /table -->\n" for x in names[kind]))
-    (tmp_path / "s.tsv").write_text("a\ta\t{}\treference\n")
+    (tmp_path / "s.tsv").write_text("a\ta\t{}\treference,form=8-bit\n")
     summary.main(
         [str(results), "--settings", str(tmp_path / "s.tsv"), *[x for p in pages.values() for x in ("--into", str(p))]]
     )
     text, full = (plain(p.read_text()) for p in pages.values())
     assert "old" not in text + full
-    assert "| a (reference) | no | 0.9800 |" in text and "| a (reference) | 1 | none | none | 0.9800 |" in full
+    assert (
+        "| a (reference) | 8-bit | 0.9800 |" in plain(text) and "| a (reference) | 1 | none | none | 0.9800 |" in full
+    )
     twice = pages["full"].read_text().replace("full:1m-aging", "full:1m-write")  # one table twice, another one missing
     for wrong in ("no place", twice):
         pages["full"].write_text(wrong)
@@ -175,6 +204,18 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     (tmp_path / "a-100k-write-r2" / "env.txt").write_text("KIT overrides: KIT_ANY_MEM \n")
     text, due = summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
+
+
+def test_a_run_replaced_under_a_later_label_is_not_due(tmp_path):
+    for i in (1, 2, 4):
+        run(tmp_path, f"a-100k-write-r{i}", row())
+    assert summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")[1] == []
+    slow = row()["search"] | {"sched_max_us": 5_000_000}
+    run(tmp_path, "b-100k-write-r1", row())
+    run(tmp_path, "b-100k-write-r2", row())
+    run(tmp_path, "b-100k-write-r3", row())
+    run(tmp_path, "b-100k-write-r4", row(search=slow))  # it ran before r3
+    assert summary.full_table(summary.counted([tmp_path]), ["b"], "100k", "write")[1] == ["b-100k-write-r5"]
 
 
 def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
@@ -217,3 +258,50 @@ def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):
     assert passed()
     (tmp_path / "x.so").write_text("another build")
     assert not passed()
+
+
+def test_publish_takes_out_paths_and_changes_no_figure(tmp_path):
+    run_dir = tmp_path / "in" / "a-1m-write-r1"
+    run_dir.mkdir(parents=True)
+    line = {
+        "p99": 1.25,
+        "files": {"/x/y/a.live/seg/1": 3},
+        "group": "/user.slice/job.service",
+        "note": "from /proc/self/io, 5 ops/s",
+    }
+    (run_dir / "result.jsonl").write_text(json.dumps(line) + "\n")
+    (run_dir / "RAN").write_text("result\n")
+    publish.copy(run_dir, tmp_path / "out")
+    assert json.loads((tmp_path / "out" / "result.jsonl").read_text()) == {
+        "p99": 1.25,
+        "files": {"seg/1": 3},
+        "group": "(path removed)",
+        "note": "from /proc/self/io, 5 ops/s",
+    }
+    (run_dir / "env.txt").write_text("data in /x/y/z\n")
+    with pytest.raises(SystemExit, match="has a path"):
+        publish.copy(run_dir, tmp_path / "again")
+    assert publish.cleaned({"path": "/bench.scope"}) == {"path": "(path removed)"}
+    with pytest.raises(SystemExit, match="the same without their paths"):
+        publish.cleaned({"/x/a": 3, "/x/b": 5})
+
+
+def test_publish_takes_counted_runs_and_the_machine(tmp_path, monkeypatch):
+    held = "sleep: not held by the kit (/dev/cpu_dma_latency is not writable)\n"
+    for folder, env in (("a", held + "KIT_ANY_CPUS=1\n"), ("b", held)):
+        d = tmp_path / folder / "x-1m-write-r1"
+        d.mkdir(parents=True)
+        (d / "RAN").write_text("result\n")
+        (d / "env.txt").write_text(env)
+        (tmp_path / folder / "build").mkdir()
+        (tmp_path / folder / "build" / "machine.json").write_text(json.dumps({"build": folder}))
+    call = ["publish.py", str(tmp_path / "a"), str(tmp_path / "b"), "--into", str(tmp_path / "out")]
+    monkeypatch.setattr("sys.argv", call)
+    with pytest.raises(SystemExit, match="different build/machine.json"):
+        publish.main()
+    monkeypatch.setattr("sys.argv", [*call, "--machine", str(tmp_path / "b" / "build" / "machine.json")])
+    publish.main()
+    assert (tmp_path / "out" / "x-1m-write-r1" / "env.txt").read_text() == held
+    assert json.loads((tmp_path / "out" / "build" / "machine.json").read_text()) == {"build": "b"}
+    with pytest.raises(SystemExit, match="has runs already"):
+        publish.main()

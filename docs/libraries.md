@@ -14,11 +14,17 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | Qdrant Edge | 0.10.0 | TurboQuant 8-bit | Appendable segment | New version of the point | Marked | Library's optimizer |
 | RaBitQ-Library | 0.10.1 | 8-bit RaBitQ codes | Library's add | Mark dead and add | Marked | Adapter rebuilds at a tenth dead, from the original vectors |
 | ScaNN | commit `b58316b` | bfloat16 reorder over 4-bit hashing | Library's upsert | Library's upsert | Library's delete | None |
-| SVS | 0.5.1 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
+| SVS | 0.6.0 | 16-bit floats (the library's concurrent index) | Library's add | Remove and add | Marked | Library's consolidate |
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
-| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Remove and add: the library's `UpdateVector` does not repair the graph around the changed row | Marked, then force-removed in batches | The force remove |
-| zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` at a tenth dead, beside searches and writes |
+| VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Library's `UpdateVector`; remove and add when it refuses because the new vector is too far from the old one | Marked, the library's default | None: the marked rows stay in the graph and in memory |
+| zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` when a tenth of the rows were added or changed, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
+
+Some libraries can be used in more than one way. The tables have one line for each library. Which way that is, and what the other ways gave, is in [fairness](fairness.md#other-ways-that-were-tried).
+
+DiskANN3 is loaded by inserting the rows one by one with 2 threads. The version tested also has a faster way to build a whole graph at once (`pipnn`), which is off by default and is not used here, so its load time could be shorter.
+
+VSAG's `UpdateVector` keeps the old vector and reports success when the new one is nearly the same (their distances differ by less than 0.001). No update in these tests is that small: a write-heavy update brings the vector of another text, and the smallest of the 97,382 updates in the sliding window has a distance of 0.0024. So this does not happen here, but it matters for an application that makes small changes.
 
 DiskANN3's in-memory index has no save and load, so its disk cell in the tables says "none": there is nothing to measure.
 
@@ -53,3 +59,20 @@ These libraries did not reach .97 in their 8-bit form, at any search effort:
 - **sqlite-vec, Chroma, and Milvus Lite**: databases or database extensions, not libraries.
 - **turbovec**: codes of 2 and 4 bits only ([README](https://github.com/RyanCodrai/turbovec)).
 - **Voyager**: built on hnswlib, which is in the test.
+
+## CPU instructions
+
+The processor has AVX2 and AVX-VNNI, and no AVX-512. Every library is compiled for AVX2 (`-march=x86-64-v3`, for Rust `target-cpu=x86-64-v3`, for Java `-XX:UseAVX=2`), so none falls back to code for plain x86-64. A library that chooses its kernels at run time is free to choose a higher level.
+
+| Library | Kernels used | How they are chosen |
+| --- | --- | --- |
+| DiskANN3, NGT | AVX2, with 16-bit floats widened by F16C | When compiled |
+| SVS | AVX2, with 16-bit floats widened by F16C | At run time |
+| FAISS, RaBitQ-Library, VSAG | AVX2, reported by the library in every run | At run time |
+| USearch | AVX2 (`haswell`), reported by the library in every run | At run time |
+| hnswlib | AVX, 256 bits wide | When compiled, checked again at run time |
+| Lance, Qdrant Edge, ScaNN, zvec | Compiled for AVX2 | When compiled; some kernels at run time |
+| JVector | AVX2, its native library, reported in every run | At run time |
+| Lucene | Java Vector API, 256 bits wide with FMA, as its log says | At run time |
+
+On a processor with AVX-512 the order of the libraries may differ, because not all of them have kernels for it.

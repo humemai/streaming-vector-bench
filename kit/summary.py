@@ -1,10 +1,10 @@
 """Writes the result tables: uv run --no-project python -I summary.py <results folder> [<results folder> ...] [--settings settings.tsv] [--into FILE]...
 
 One short table for each size, with both tests side by side and medians, and one full table for each size and test, where a cell is the median of the counted
-runs with the lowest and highest. Every library is shown: one that missed a limit, crashed, or ran out of memory is shown with what happened. Libraries that met
-every limit (short table: in both tests) come first, then by the search p99 with waits (short table: of the worse test); a reference line is last. With --into,
+runs with the lowest and highest. The tables give measured figures and no verdict. Every library is shown, and the notes say when one stopped early, crashed, or
+returned a deleted row. Libraries that finished (short table: both tests) come first, then by the search p99 with waits (short table: of the worse test); a reference line is last. With --into,
 the text between <!-- table:<size> --> (short) or <!-- full:<size>-<test> --> (full) and <!-- /table --> of that file is replaced. Several folders are read as one; a label with a counted run in two of them is an error. Below the tables:
-which runs are still due (3 runs each, 5 when a limit is missed in some of them and met in others).
+which runs are still due (3 runs each, 5 when the first three fall on both sides of a line of the repeat rule, see `repeat_lines`).
 """
 
 import json
@@ -86,6 +86,7 @@ COLUMNS = [
     ("memory at the end, freed memory returned (MiB)", at_end, 0, None),
     ("add p50 (ms)", ms("add", "p50"), 3, None),
     ("update p50 (ms)", ms("update", "p50"), 3, None),
+    ("operations done (%)", lambda r: 100 * r["ops_done"] / r["ops"], 0, None),
     ("CPU s per 1,000 operations", lambda r: r["cpu_s_per_1000_ops"], 3, None),
     ("disk (MB)", lambda r: r["size_end"] / 1e6 if r["size_end"] else None, 1, None),
     ("new rows not found", lambda r: r["probe_not_found"], 0, None),
@@ -93,26 +94,36 @@ COLUMNS = [
 ]
 
 
-def missed(r):
+FINISHED = ("deleted row returned", "recall target not reached after the load")  # events of a run that went to its end
+
+
+def events(r):
+    """What happened in a run besides its figures."""
     out = []
+    if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
+        out.append("could not keep up, stopped early")
+    if r["violations_deleted_returned"]:
+        out.append(FINISHED[0])
+    if r["target_met"] is False:
+        out.append(FINISHED[1])
+    return out
+
+
+def repeat_lines(r):
+    """Only for the repeat rule, which was fixed before the runs: two more runs when the first three do not fall on the same side of these lines."""
+    out = events(r)
     if r["recall_min"] < 0.95:
         out.append("recall below 0.95")
     if r["search"]["n"] and r["search"]["sched_p99_us"] > 100_000:
         out.append("search p99 with waits above 100 ms")
     if slowest(r) > 1000:
         out.append("an operation above 1 s")
-    if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
-        out.append("stream not finished")
-    if r["violations_deleted_returned"]:
-        out.append("deleted row returned")
-    if r["target_met"] is False:
-        out.append("recall target not reached")
     return out
 
 
 def read(runs, lib, size, test):
-    """(result lines, what each counted run missed, run numbers that are counted, the lines they ran with)."""
-    rows, verdicts, done, ran_with = [], [], [], set()
+    """(result lines, what happened in each counted run, its side of the repeat rule, run numbers that are counted, the lines they ran with)."""
+    rows, happened, sides, done, ran_with = [], [], [], [], set()
     for i in range(1, MORE_RUNS + 1):
         d = runs.get(f"{lib}-{size}-{test}-r{i}")
         if d is None:
@@ -123,8 +134,11 @@ def read(runs, lib, size, test):
         lines = (d / "result.jsonl").read_text().splitlines() if (d / "result.jsonl").is_file() else []
         if lines:
             rows.append(json.loads(lines[-1]))
-        verdicts.append(frozenset((missed(rows[-1]) if lines else []) + ([what] if what != "result" else [])))
-    return rows, verdicts, done, ran_with
+        # the deleted row is an event of the result line already
+        end = [what] if what not in ("result", "a deleted row came back") else []
+        happened.append((events(rows[-1]) if lines else []) + end)
+        sides.append(frozenset((repeat_lines(rows[-1]) if lines else []) + end))
+    return rows, happened, sides, done, ran_with
 
 
 def cell(values, digits, ends=True):
@@ -192,25 +206,25 @@ def lines_of(head, body):
 
 
 def judged(runs, lib, size, test):
-    """(result lines, number of runs as text, limits missed as text or "", median search p99 with waits) of one library in one test."""
-    rows, verdicts, done, ran_with = read(runs, lib, size, test)
-    counts = Counter(x for v in verdicts for x in v)
-    bad = [x if n == len(done) else f"{x} ({n} of {len(done)} runs)" for x, n in sorted(counts.items())]
+    """(result lines, number of runs as text, notes as text or "", median search p99 with waits, whether a run did not finish) of one library in one test."""
+    rows, happened, _, done, ran_with = read(runs, lib, size, test)
+    counts = Counter(x for v in happened for x in v)
+    notes = [x if n == len(done) else f"{x} ({n} of {len(done)} runs)" for x, n in sorted(counts.items())]
     if len(ran_with) > 1:  # different settings or builds: no median over them
-        rows, bad = [], ["not comparable: the runs differ in settings or build"]
+        rows, notes = [], ["not comparable: the runs differ in settings or build"]
     count = str(len(done)) if len(rows) == len(done) else f"{len(done)} ({len(rows)} with a result)"
     p99 = [x for x in map(STREAM_P99, rows) if x is not None]  # none: the stream ended before its first search
-    return rows, count, ", ".join(bad), median(p99) if p99 else math.inf
+    return rows, count, ", ".join(notes), median(p99) if p99 else math.inf, bool(set(counts) - set(FINISHED))
 
 
-def short_table(runs, libs, size, reference=()):
+def short_table(runs, libs, size, reference=(), forms={}):  # noqa: B006, read only
     """Both tests of one size side by side. The load time is that of the write-heavy test: the sliding window loads on the slower cores."""
     tests = [t for s, t in TESTS if s == size]
     out = []
     for lib in libs:
         by_test = {t: judged(runs, lib, size, t) for t in tests}
-        misses = "; ".join(
-            f"{NAMES[t]}: {bad or 'not run'}" for t, (rows, _, bad, _) in by_test.items() if bad or not rows
+        notes = "; ".join(
+            f"{NAMES[t]}: {text or 'not run'}" for t, (rows, _, text, *_) in by_test.items() if text or not rows
         )
         cells = [
             cell(map(get, by_test[t][0]), digits, False) if by_test[t][0] else "no result"
@@ -222,7 +236,7 @@ def short_table(runs, libs, size, reference=()):
         rank = (
             lib in reference,
             any(not x[0] for x in by_test.values()),
-            bool(misses),
+            any(x[4] for x in by_test.values()),
             max(x[3] for x in by_test.values()),
             lib,
         )
@@ -233,16 +247,16 @@ def short_table(runs, libs, size, reference=()):
                 rank,
                 [
                     name,
-                    "no" if misses else "yes",
+                    forms.get(lib, "not given"),
                     *cells,
                     cell(loads, 1, False) if loads else "no result",
                     counts,
-                    misses or "none",
+                    notes or "none",
                 ],
             )
         )
     titles = [f"{NAMES[t]}: {s}" for t in tests for *_, s in COLUMNS if s]
-    head = ["library", "passed both", *titles, "load time (s)", "runs", "limits missed"]
+    head = ["library", "vector form", *titles, "load time (s)", "runs", "notes"]
     return lines_of(head, [x for _, x in sorted(out)])
 
 
@@ -250,15 +264,16 @@ def full_table(runs, libs, size, test, reference=()):
     """(the full table of one test, the runs that are due)."""
     full, due = [], []
     for lib in libs:
-        _, verdicts, done, ran_with = read(runs, lib, size, test)
-        rows, count, bad, p99 = judged(runs, lib, size, test)
+        _, _, sides, done, ran_with = read(runs, lib, size, test)
+        rows, count, text, p99, unfinished = judged(runs, lib, size, test)
         name = f"{lib} (reference)" if lib in reference else lib
-        misses = bad or ("none" if rows else "not run")
-        rank = (lib in reference, not rows, bool(bad), p99, lib)
+        notes = text or ("none" if rows else "not run")
+        rank = (lib in reference, not rows, unfinished, p99, lib)
         cells = [cell(map(get, rows), digits) if rows else "no result" for _, get, digits, _ in COLUMNS]
-        full.append((rank, [name, count, heat(runs, lib, size, test), misses, *cells]))
-        want = MORE_RUNS if len(set(verdicts[:RUNS])) > 1 else RUNS
-        todo = [f"{lib}-{size}-{test}-r{i}" for i in range(1, want + 1) if i not in done]
+        full.append((rank, [name, count, heat(runs, lib, size, test), notes, *cells]))
+        want = MORE_RUNS if len(set(sides)) > 1 else RUNS
+        free = [f"{lib}-{size}-{test}-r{i}" for i in range(1, MORE_RUNS + 1) if i not in done]
+        todo = free[: max(0, want - len(done))]  # a run that does not count may have been replaced under a later label
         if len(ran_with) > 1:
             due.append(
                 f"{lib}-{size}-{test}: the runs differ in settings or build ("
@@ -267,7 +282,7 @@ def full_table(runs, libs, size, test, reference=()):
             )
         elif todo:
             due.append(" ".join(todo))
-    head = ["library", "runs", "slowed by heat", "limits missed", *[c[0] for c in COLUMNS]]
+    head = ["library", "runs", "slowed by heat", "notes", *[c[0] for c in COLUMNS]]
     return lines_of(head, [x for _, x in sorted(full)]), due
 
 
@@ -287,7 +302,12 @@ def main(argv):
     lines = [x.split("\t") for x in settings.read_text().splitlines() if x and not x.startswith("#")]
     libs = [x[0] for x in lines]
     reference = {x[0] for x in lines if len(x) > 3 and "reference" in x[3].split(",")}
-    out, due = {f"table:{s}": short_table(runs, libs, s, reference) for s in dict.fromkeys(s for s, _ in TESTS)}, []
+    flags = {x[0]: x[3].split(",") for x in lines if len(x) > 3}
+    forms = {lib: f.removeprefix("form=") for lib, given in flags.items() for f in given if f.startswith("form=")}
+    out, due = (
+        {f"table:{s}": short_table(runs, libs, s, reference, forms) for s in dict.fromkeys(s for s, _ in TESTS)},
+        [],
+    )
     for size, test in TESTS:
         out[f"full:{size}-{test}"], more = full_table(runs, libs, size, test, reference)
         due += more
