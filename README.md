@@ -124,15 +124,37 @@ You can [regenerate the tables](docs/method.md#regenerate-the-tables) from the 1
 
 For a separate run, take bytes 0 through 1,280,000,007 of [the BIGANN base](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/base.1B.u8bin) as `base_prefix10M.u8bin` and the full [public queries](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/query.public.10K.u8bin) as `query.public.10K.u8bin`. Keep the original headers. The converter checks both files against the SHA256 hashes of these downloads and widens the 128 unsigned bytes per row to float32 without scaling or normalization. Allow about 5.2 GB for the converted files.
 
-From the repository root, use a fresh work directory on disk and keep these exports for all steps. Set `KIT_SETTINGS` to the absolute path of your SIFT settings file.
+From the repository root, use a fresh work directory on disk and keep these exports for all steps. Replace the settings path with the absolute path of your SIFT settings file.
 
 ```bash
 export KIT_METRIC=l2 KIT_DATA="$HOME/sift-data" KIT_WORK="$HOME/sift-work" KIT_SRC="$PWD"
+export KIT_SETTINGS="$HOME/sift-settings.tsv"
 uv run --no-project python -I kit/sift.py base_prefix10M.u8bin query.public.10K.u8bin "$KIT_DATA"
 OUT=data bash kit/run_ab.sh
 ```
 
-The check should report 10,000,000 base rows and 10,000 queries, both with dimension 128. The driver uses the first 5,000 queries, with 500 through 1,499 for effort, 3,000 through 3,999 for scoring, and the rest of those 5,000 for the stream. It recomputes exact L2 neighbors over the live rows at each checkpoint. The [run steps](docs/method.md#running-it) use the same row ranges, seed, and pace of 300 operations per second. Run `build`, `truth-100k`, `truth-1m`, `smoke`, and `order` with this checkout before starting the keepers and timed labels. L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Summarize each metric separately.
+The check should report 10,000,000 base rows and 10,000 queries, both with dimension 128. The driver uses the first 5,000 queries, with 500 through 1,499 for effort, 3,000 through 3,999 for scoring, and the rest of those 5,000 for the stream. It recomputes exact L2 neighbors over the live rows at each checkpoint. The row ranges, seed, and pace of 300 operations per second follow [the method](docs/method.md). As with Wikipedia-Cohere, recall@10 counts matching IDs in the exact top ten. When L2 scores tie, the smaller ID ranks first. Returning another ID tied at the cutoff can lower recall.
+
+With the same exports, prepare the build and both sizes in the current checkout.
+
+```bash
+for step in build truth-100k truth-1m smoke order
+do
+  OUT="$step" bash kit/run_ab.sh || break
+done
+```
+
+Start `OUT=keep-100k bash kit/run_ab.sh` in another terminal with the same exports. Wait for the resident shares to print and restart the keeper when it expires. For example, on a machine with performance and efficiency cores, run this label if it is in your order.
+
+```bash
+systemd-run --user --scope -p "AllowedCPUs=$(cat /sys/devices/cpu_core/cpus)" \
+  -p CPUQuota=200% -p MemoryMax=8G -p MemorySwapMax=0 \
+  env OUT=hnswlib-100k-write-r1 bash kit/run_ab.sh
+```
+
+For sliding window use `cpu_atom` in place of `cpu_core`. For 1m start `keep-1m` and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Follow the [timing and concurrency rules](docs/method.md#run-a-label) and start labels in the printed order within each test.
+
+Run `OUT=summary bash kit/run_ab.sh` and repeat the labels still due under the [repeat rule](docs/method.md#repeats). L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Summarize each metric separately.
 
 ## Limits
 

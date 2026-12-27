@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 import struct
 import sys
 import tempfile
@@ -51,8 +52,26 @@ def main():
         staged = Path(tmp)
         convert(args.queries, staged / queries.name, QUERIES)
         convert(args.base, staged / pool.name, BASE)
-        queries.hardlink_to(staged / queries.name)
-        pool.hardlink_to(staged / pool.name)
+        original = (staged / queries.name).stat()
+        try:
+            queries.hardlink_to(staged / queries.name)
+            try:
+                pool.hardlink_to(staged / pool.name)
+            except OSError:
+                # A concurrent writer may already have removed, replaced, or edited the query file.
+                if os.path.lexists(queries):
+                    current = queries.lstat()
+                    if (
+                        os.path.samestat(original, current)
+                        and original.st_size == current.st_size
+                        and original.st_mtime_ns == current.st_mtime_ns
+                    ):
+                        queries.unlink()
+                raise
+        except FileExistsError as exc:
+            sys.exit(f"output already exists: {exc}")
+        except OSError as exc:
+            sys.exit(f"cannot install the files in {args.directory}; use a filesystem with hard links: {exc}")
 
 
 if __name__ == "__main__":

@@ -209,6 +209,39 @@ def test_sift_checks_the_prefix_and_queries_before_exposing_any_output(tmp_path,
         sift.main()
 
 
+@pytest.mark.parametrize("failure", ["collision", "replaced", "edited", "unsupported"])
+def test_sift_rolls_back_only_its_own_query_link(tmp_path, monkeypatch, failure):
+    out = tmp_path / "out"
+    pool = out / "sift_base_prefix10M.bin"
+    queries = out / "sift_query.bin"
+    monkeypatch.setattr(sys, "argv", ["sift.py", "base", "queries", str(out)])
+    monkeypatch.setattr(sift, "convert", lambda src, dest, spec: dest.write_bytes(b"verified"))
+    link = Path.hardlink_to
+
+    def fail(dest, src):
+        if dest == pool:
+            if failure == "unsupported":
+                raise OSError("hard links unsupported")
+            pool.write_bytes(b"other")
+            if failure == "replaced":
+                queries.unlink()
+            if failure in ("replaced", "edited"):
+                queries.write_bytes(b"other")
+        link(dest, src)
+
+    monkeypatch.setattr(Path, "hardlink_to", fail)
+    with pytest.raises(SystemExit, match="hard links" if failure == "unsupported" else "already exists"):
+        sift.main()
+    if failure == "unsupported":
+        assert not pool.exists()
+    else:
+        assert pool.read_bytes() == b"other"
+    if failure in ("replaced", "edited"):
+        assert queries.read_bytes() == b"other"
+    else:
+        assert not queries.exists()
+
+
 def test_metric_reaches_truth_and_smoke_and_keeps_caches_separate(monkeypatch):
     # The kit requires WORK on disk, while pytest's normal temporary directory can be on tmpfs.
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
@@ -268,6 +301,7 @@ esac
             subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
             assert (kit / f"results{suffix}" / label).is_dir()
         assert len(list((work / f"truth-test{suffix}").glob("*.bin"))) == 3
+        assert (work / f"run{suffix}").is_dir()
     assert (work / "gen").read_text().splitlines() == ["cos"] * 4 + ["l2"] * 4
     assert (work / "run.log").read_text().splitlines() == ["cos"] * 2 + ["l2"] * 2
     monkeypatch.setenv("KIT_METRIC", "invalid")
