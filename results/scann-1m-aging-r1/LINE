@@ -1,0 +1,1 @@
+scann {"reorder":"bfloat16"} adapter scann commit 1e8c63a40b1adf1eff4e748194ac7389183a586d size 1m n 1000000 ops 1500000 settle 65000 rate 300 seed 3 threads 2 grid 1,2,4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,2048,5000 core e memory_gb 22 rows 5000000+4800000 scored 3000+1000 effort 500+1000
