@@ -18,7 +18,7 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | USearch | 2.26.6 | 16-bit floats | Library's add | Remove and add | Library's remove | None |
 | VSAG | 1.1.0 | 8-bit scalar codes | Library's add | Library's `UpdateVector`; remove and add when it refuses because the new vector is too far from the old one | Marked, the library's default | None: the marked rows stay in the graph and in memory |
 | zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` when a tenth of the rows were added or changed, beside searches and writes |
-| FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
+| FAISS exhaustive scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
 Some libraries can be used in more than one way. The tables have one line for each library. Which way that is, and what the other ways gave, is in [fairness](fairness.md#other-ways-that-were-tried).
 
