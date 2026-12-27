@@ -20,7 +20,7 @@ The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and 
 | zvec | 0.9.0 | 16-bit floats | Library's upsert | Library's upsert | Delete by id | `optimize()` when a tenth of the rows were added or changed, beside searches and writes |
 | FAISS exact scan (reference) | 1.16.1 | 8-bit scalar | Library's add | Remove and add | Library's remove | None |
 
-Some libraries can be used in more than one way. The tables show the way that did best, one line for each library. What the other ways gave is in [fairness](fairness.md#other-ways-that-were-tried).
+Some libraries can be used in more than one way. The tables have one line for each library. Which way that is, and what the other ways gave, is in [fairness](fairness.md#other-ways-that-were-tried).
 
 DiskANN3 is loaded by inserting the rows one by one with 2 threads. The version tested also has a faster way to build a whole graph at once (`pipnn`), which is off by default and is not used here, so its load time could be shorter.
 
