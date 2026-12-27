@@ -209,8 +209,8 @@ def test_sift_checks_the_prefix_and_queries_before_exposing_any_output(tmp_path,
         sift.main()
 
 
-@pytest.mark.parametrize("failure", ["collision", "replaced", "edited", "unsupported"])
-def test_sift_rolls_back_only_its_own_query_link(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["collision", "edited", "unsupported", "interrupt"])
+def test_sift_resumes_an_interrupted_install_without_deleting_outputs(tmp_path, monkeypatch, failure):
     out = tmp_path / "out"
     pool = out / "sift_base_prefix10M.bin"
     queries = out / "sift_query.bin"
@@ -222,28 +222,54 @@ def test_sift_rolls_back_only_its_own_query_link(tmp_path, monkeypatch, failure)
         if dest == pool:
             if failure == "unsupported":
                 raise OSError("hard links unsupported")
+            if failure == "interrupt":
+                raise KeyboardInterrupt
             pool.write_bytes(b"other")
-            if failure == "replaced":
-                queries.unlink()
-            if failure in ("replaced", "edited"):
+            if failure == "edited":
                 queries.write_bytes(b"other")
         link(dest, src)
 
     monkeypatch.setattr(Path, "hardlink_to", fail)
-    with pytest.raises(SystemExit, match="hard links" if failure == "unsupported" else "already exists"):
-        sift.main()
-    if failure == "unsupported":
-        assert not pool.exists()
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            sift.main()
     else:
+        with pytest.raises(SystemExit, match="hard links" if failure == "unsupported" else "already exists"):
+            sift.main()
+    assert queries.read_bytes() == (b"other" if failure == "edited" else b"verified")
+    if failure in ("collision", "edited"):
         assert pool.read_bytes() == b"other"
-    if failure in ("replaced", "edited"):
-        assert queries.read_bytes() == b"other"
+        return
+    assert not pool.exists()
+    inode = queries.stat().st_ino
+    monkeypatch.setattr(Path, "hardlink_to", link)
+    sift.main()
+    assert queries.stat().st_ino == inode
+    assert pool.read_bytes() == b"verified"
+
+
+@pytest.mark.parametrize("existing", [b"verifie", b"verifieD", b"verified!", None])
+def test_sift_refuses_an_unverified_query_file(tmp_path, monkeypatch, existing):
+    queries = tmp_path / "sift_query.bin"
+    if existing is None:
+        target = tmp_path / "other"
+        target.write_bytes(b"verified")
+        queries.symlink_to(target)
     else:
-        assert not queries.exists()
+        queries.write_bytes(existing)
+    monkeypatch.setattr(sys, "argv", ["sift.py", "base", "queries", str(tmp_path)])
+    monkeypatch.setattr(sift, "convert", lambda src, dest, spec: dest.write_bytes(b"verified"))
+    with pytest.raises(SystemExit, match="differs|regular file"):
+        sift.main()
+    assert not (tmp_path / "sift_base_prefix10M.bin").exists()
+    assert queries.is_symlink() if existing is None else queries.read_bytes() == existing
 
 
 def test_metric_reaches_truth_and_smoke_and_keeps_caches_separate(monkeypatch):
     # The kit requires WORK on disk, while pytest's normal temporary directory can be on tmpfs.
+    filesystem = subprocess.check_output(["stat", "-f", "-c", "%T", HERE], text=True).strip()
+    if filesystem in ("tmpfs", "ramfs"):
+        pytest.skip(f"the kit requires disk-backed WORK, but the checkout is on {filesystem}")
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         check_metric(Path(tmp), monkeypatch)
 

@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import os
 import struct
 import sys
 import tempfile
@@ -44,30 +43,27 @@ def main():
     args.directory.mkdir(parents=True, exist_ok=True)
     pool = args.directory / "sift_base_prefix10M.bin"
     queries = args.directory / "sift_query.bin"
-    for dest in (pool, queries):
-        if dest.exists() or dest.is_symlink():
-            sys.exit(f"{dest} already exists")
-    # Expose only complete, verified files. A hard link also refuses a concurrent writer's output.
+    if pool.exists() or pool.is_symlink():
+        sys.exit(f"{pool} already exists")
+    # Only complete, verified files get linked. A retry can reuse a matching query file
+    # after interruption between links. Never unlink a path another writer could replace.
     with tempfile.TemporaryDirectory(dir=args.directory) as tmp:
         staged = Path(tmp)
-        convert(args.queries, staged / queries.name, QUERIES)
+        staged_queries = staged / queries.name
+        convert(args.queries, staged_queries, QUERIES)
+        resume = queries.exists() or queries.is_symlink()
+        if resume:
+            if queries.is_symlink() or not queries.is_file():
+                sys.exit(f"{queries} must be a regular file to resume")
+            expected = staged_queries.read_bytes()
+            with queries.open("rb") as current:
+                if current.read(len(expected) + 1) != expected:
+                    sys.exit(f"{queries} differs from the verified queries")
         convert(args.base, staged / pool.name, BASE)
-        original = (staged / queries.name).stat()
         try:
-            queries.hardlink_to(staged / queries.name)
-            try:
-                pool.hardlink_to(staged / pool.name)
-            except OSError:
-                # A concurrent writer may already have removed, replaced, or edited the query file.
-                if os.path.lexists(queries):
-                    current = queries.lstat()
-                    if (
-                        os.path.samestat(original, current)
-                        and original.st_size == current.st_size
-                        and original.st_mtime_ns == current.st_mtime_ns
-                    ):
-                        queries.unlink()
-                raise
+            if not resume:
+                queries.hardlink_to(staged_queries)
+            pool.hardlink_to(staged / pool.name)
         except FileExistsError as exc:
             sys.exit(f"output already exists: {exc}")
         except OSError as exc:
