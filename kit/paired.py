@@ -343,6 +343,21 @@ def collect(folders, libs, dataset):
     attempts, excluded = {}, []
     for root in folders:
         require(root.is_dir(), f"missing result directory {root}")
+        # The launcher logs the final heat calculation before rejecting a hot
+        # run without RAN. Absence of RAN by itself says nothing about a live job.
+        for log in sorted(root.glob("*/env.txt")):
+            folder = log.parent
+            if folder.name not in known or (folder / "RAN").exists():
+                continue
+            env = log.read_text()
+            if "package throttled in the measured time:" not in env or "KIT_ANY_" in env:
+                continue
+            try:
+                row = parse((folder / "result.jsonl").read_text())
+                if heat_share(folder, row, env) > heat.LIMIT:
+                    excluded.append((folder.name, "heat above 5%"))
+            except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+                raise ValueError(f"{folder.name}: {exc}") from exc
         for ran in sorted(root.glob("*/RAN")):
             folder = ran.parent
             if "KIT_ANY_" in (folder / "env.txt").read_text():

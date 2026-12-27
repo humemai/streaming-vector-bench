@@ -736,3 +736,30 @@ def test_failed_java_attempt_requires_launch_evidence(tmp_path, adapter, marker)
         else:
             with pytest.raises(ValueError, match="unverified Java launch"):
                 paired.collect([tmp_path], {adapter: lib}, "cohere")
+
+
+def test_final_heat_check_without_ran_is_reported_beside_replacement(tmp_path, study):
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    hot = paired_run(archive, study["a"], "write", 1, heat_ms=5001)
+    (hot / "RAN").unlink()
+    cold = paired_run(tmp_path, study["a"], "write", 1)
+    live = paired_run(tmp_path, study["a"], "aging", 1)
+    (live / "RAN").unlink()
+    (live / "env.txt").write_text("running")
+    (live / "result.jsonl").write_text("{")
+    runs, excluded = paired.collect([tmp_path, archive], study, "cohere")
+    assert list(runs) == [cold.name]
+    assert excluded == [(hot.name, "heat above 5%")]
+
+
+def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study):
+    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [(d.name, "disk waits")]
+    assert d.name in paired.schedule(study, runs)
+    with (d / "env.txt").open("a") as out:
+        out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and runs[d.name].failure == "stopped early"
