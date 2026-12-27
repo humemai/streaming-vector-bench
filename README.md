@@ -40,9 +40,9 @@ All runs are on one machine. Within a test every library runs on the same kind o
 - **Size changes the picture.** At 100,000 vectors, 12 of the 14 libraries finished both tests in every run. At 1,000,000 it was 8: DiskANN3, FAISS, hnswlib, NGT, Qdrant Edge, RaBitQ-Library, SVS, and USearch. Lucene, ScaNN, VSAG, and zvec finished only the write-heavy test in every run there, and JVector and Lance neither.
 - **Shortest waits: SVS and DiskANN3**, in both tests and at both sizes. At 1,000,000 vectors their search p99 with waits was 1.0 and 0.9 ms in the write-heavy test, and 3.0 and 3.2 ms in the sliding window. SVS needed 7,670 and 6,232 MiB for it, DiskANN3 2,204 and 1,780 MiB.
 - **Peak memory differs by a factor of six.** Among the libraries that finished every run at 1,000,000 vectors, it went from 2,168 MiB (USearch) to 13,806 MiB (RaBitQ-Library) in the write-heavy test.
-- **Recall held for all but one.** Every library but USearch stayed at 0.956 or above at its worst checkpoint (a run that stopped early covers only its first part). USearch fell to 0.944 and 0.940 at 100,000 vectors, and to 0.947 and 0.958 at 1,000,000.
+- **Recall held for all but one.** For every library except USearch, the median of the runs’ lowest checkpoint recalls was at least 0.956 (a run that stopped early covers only its first part). USearch fell to 0.944 and 0.940 at 100,000 vectors, and to 0.947 and 0.958 at 1,000,000.
 - **Clean-up causes many of the long waits.** JVector's writes wait for its clean-up, which took 9 to 13 seconds at its longest at 100,000 vectors and 75 to 148 seconds at 1,000,000. zvec's `optimize()` and the rebuild of RaBitQ-Library run beside the searches but share their CPU time: at 1,000,000 vectors, zvec's was busy for 36 to 41% of the write-heavy test, and RaBitQ-Library's for 91 to 92% of the sliding window. VSAG has no clean-up in the form shown, and ended the sliding window at 100,000 vectors with more than three dead rows for each live one.
-- **An exact scan can be enough for a small collection with few searches.** At 100,000 vectors it finished the write-heavy test with a p99 of 22 ms, recall of 0.990, and 142 MiB. With more searches (sliding window) and at 1,000,000 vectors it fell behind.
+- **An exhaustive 8-bit scan can be enough for a small collection with few searches.** At 100,000 vectors it finished the write-heavy test with a p99 of 22 ms, recall of 0.990, and 142 MiB. With more searches (sliding window) and at 1,000,000 vectors it fell behind.
 
 Why some libraries fall behind, and what I chose for them, is in [libraries](docs/libraries.md) and [fairness](docs/fairness.md).
 
@@ -104,7 +104,7 @@ Why some libraries fall behind, and what I chose for them, is in [libraries](doc
 
 ## Libraries
 
-DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Library, ScaNN, SVS, USearch, VSAG, zvec, and an exact scan with FAISS as a reference line. Where a library can be used in more than one way, the tables show one of them, and [fairness](docs/fairness.md#other-ways-that-were-tried) says what the other gave. Versions, vector forms, how each one changes its data, and what is not in the test: [libraries](docs/libraries.md).
+DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Library, ScaNN, SVS, USearch, VSAG, zvec, and an exhaustive 8-bit scan with FAISS as a reference line. Where a library can be used in more than one way, the tables show one of them, and [fairness](docs/fairness.md#other-ways-that-were-tried) says what the other gave. Versions, vector forms, how each one changes its data, and what is not in the test: [libraries](docs/libraries.md).
 
 [Adapter corrections after 26.12.0](docs/libraries.md#adapter-corrections-after-26120) cover small VSAG updates, simultaneous searches, and saved vector sizes, plus the search effort in RaBitQ-Library's fresh-index comparison. The published tables are unchanged.
 
@@ -118,7 +118,7 @@ I probably do not get the best out of every library: each one is used with its d
 
 ## How to run it
 
-See [`kit/`](docs/method.md#running-it): put the vector files in place, then run the labels `build`, `data`, `truth-100k`, `smoke`, `keep-100k`, and the timed runs in the order that `OUT=order` prints. To add a library, see [adding a library](docs/adding-a-library.md).
+You can [regenerate the tables](docs/method.md#regenerate-the-tables) from the 196 published runs with just Git and uv. To [repeat the measurements](docs/method.md#running-it), get the vectors, build the three revisions used in 26.12.0, and run both tests at both sizes. For a new adapter, see [adding a library](docs/adding-a-library.md).
 
 ## Limits
 

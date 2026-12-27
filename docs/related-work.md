@@ -41,7 +41,7 @@ Others have measured vector indexes under change, and this page says what they d
 - **Recall over time.** Recall is checked many times during the stream, because it can fall slowly.
 - **The wait counts.** CANDY showed that a search can spend most of its time waiting for writes. The search time here has the wait in it, and the call alone stands beside it.
 - **Clean-up counts.** The time and memory of a library's own clean-up or rebuild are part of the result.
-- **An exact scan as the reference.** It shows where an index is worth having at all.
+- **An exhaustive 8-bit scan as the reference.** It shows where an index is worth having at all.
 
 ## What they do better
 
