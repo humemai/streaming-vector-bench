@@ -21,5 +21,10 @@ build/libbk_vsag.so: adapter.cpp Makefile ../common/cpu.h ../common/tags.h ../..
 	@echo 'flags vsag adapter: $(CXX) $(filter -O% -m% -std=%,$(CXXFLAGS))'
 	$(CXX) $(CXXFLAGS) -isystem $(VSAG_ROOT)/vsag/include -isystem $(VSAG_ROOT)/vsag/src -isystem $(VSAG_ROOT)/build/_deps/cpuinfo-src/include -shared -o $@ adapter.cpp -L$(VSAG_LIB) -lvsag -Wl,-rpath,$(VSAG_LIB) -pthread
 
+.PHONY: check
+check: build/libbk_vsag.so conformance.cpp
+	$(CXX) $(CXXFLAGS) -o build/conformance conformance.cpp -Lbuild -lbk_vsag -Wl,-rpath,'$$ORIGIN' -pthread
+	build/conformance
+
 clean:
 	rm -rf build

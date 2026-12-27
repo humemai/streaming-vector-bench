@@ -168,6 +168,7 @@ struct bk_index {
   uint64_t rebuilds = 0, rows_rebuilt = 0;            // under mu
   double cleanup_ms = 0, cleanup_cpu_ms = 0;          // under mu
   mutable std::atomic<uint64_t> capacity_doublings{0};  // counted by graph_add, on either thread
+  std::atomic<uint32_t> last_search_effort{0};  // searches can run beside one another
   clockid_t owner_clock = CLOCK_THREAD_CPUTIME_ID;     // the thread that built or loaded the index: the driver's
   pthread_t owner{};
   std::string err, err_copy;  // err_copy: what bk_last_error gave out
@@ -540,6 +541,7 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   o.ef_search = (size_t)std::max(1.0, std::min(std::ceil(std::max(effort, (double)k) * share), 4294967295.0));  // the library refuses 0
   o.num_threads = 1;
   g.ix->search(q, 1, k, ids.data(), dist.data(), o);
+  h->last_search_effort.store(*o.ef_search, std::memory_order_relaxed);
   uint32_t n = 0;
   for (uint32_t i = 0; i < k; ++i) {
     if (ids[i] == rabitqlib::kNoId) continue;
@@ -637,6 +639,7 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     if (!g.dead[i] && g.ptr[i]) borrowed += (uint64_t)h->dim * sizeof(float);
   // the library stores codes and no raw vector, so a save holds no full-precision vector
   const std::string s = "{\"borrowed_bytes\":" + std::to_string(borrowed) + ",\"saved_full_vector_bytes\":0,\"code_bits\":" + std::to_string(h->prm.nbits) +
+                        ",\"last_search_effort\":" + std::to_string(h->last_search_effort.load(std::memory_order_relaxed)) +
                         ",\"live\":" + std::to_string(g.live.size()) +
                         ",\"stored\":" + std::to_string(g.ext.size()) + ",\"dead_rows\":" + std::to_string(g.n_dead) +
                         ",\"capacity\":" + std::to_string(capacity) + ",\"M\":" + std::to_string(h->prm.M) +
