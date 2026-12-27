@@ -122,6 +122,10 @@ See [`kit/`](docs/method.md#running-it): put the vector files in place, then run
 
 One machine, one data set, one process, warm caches, and no tuning of any library. The full list: [limits](docs/limits.md). The machine: [machine](docs/machine.md).
 
+## How to cite
+
+The release 26.12.0 holds these results: Taewoon Kim, *streaming-vector-bench*, 26.12.0, 2026, [doi:10.5281/zenodo.25678801](https://doi.org/10.5281/zenodo.25678801). [`CITATION.cff`](https://github.com/humemai/streaming-vector-bench/blob/main/CITATION.cff) has the same as a file for reference managers.
+
 ## History and license
 
 The Git history before this benchmark belongs to an earlier, discontinued project. The code is licensed under Apache-2.0 (the `LICENSE` file).
