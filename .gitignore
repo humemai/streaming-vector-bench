@@ -5,3 +5,4 @@ _site/
 _site_src/
 *.so
 /kit/results/
+/kit/results-l2/

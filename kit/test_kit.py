@@ -1,15 +1,19 @@
 """Tests of the kit's scripts on made-up data: uv run --no-project --with pytest pytest test_kit.py"""
 
+import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import heat
 import order
 import publish
 import pytest
+import sift
 import summary
 
 HERE = Path(__file__).parent
@@ -180,6 +184,162 @@ def test_scored_and_effort_queries_must_not_overlap(tmp_path):
             "--start", "0", "--rows", "20"]  # fmt: skip
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "10:10"]).returncode == 0
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "5:10"]).returncode != 0
+
+
+def test_sift_checks_the_prefix_and_queries_before_exposing_any_output(tmp_path, monkeypatch):
+    base, queries = tmp_path / "base", tmp_path / "queries"
+    out = tmp_path / "out"
+    data = bytes(range(256))
+    base.write_bytes(struct.pack("<II", 1_000_000_000, 128) + data)
+    queries.write_bytes(struct.pack("<II", 1, 128) + data[:128])
+    monkeypatch.setattr(sift, "BASE", (1_000_000_000, 2, hashlib.sha256(base.read_bytes()).hexdigest()))
+    monkeypatch.setattr(sift, "QUERIES", (1, 1, hashlib.sha256(queries.read_bytes()).hexdigest()))
+    monkeypatch.setattr(sys, "argv", ["sift.py", str(base), str(queries), str(out)])
+    original = base.read_bytes()
+    for bad in (original[:-1], original + b"x", struct.pack("<II", 2, 128) + data, original[:-1] + b"x"):
+        base.write_bytes(bad)
+        with pytest.raises(SystemExit):
+            sift.main()
+        assert not list(out.iterdir())
+    base.write_bytes(original)
+    sift.main()
+    assert (out / "sift_base_prefix10M.bin").read_bytes() == struct.pack("<II256f", 2, 128, *data)
+    assert (out / "sift_query.bin").read_bytes() == struct.pack("<II128f", 1, 128, *data[:128])
+    with pytest.raises(SystemExit, match="already exists"):
+        sift.main()
+
+
+@pytest.mark.parametrize("failure", ["collision", "edited", "unsupported", "interrupt"])
+def test_sift_resumes_an_interrupted_install_without_deleting_outputs(tmp_path, monkeypatch, failure):
+    out = tmp_path / "out"
+    pool = out / "sift_base_prefix10M.bin"
+    queries = out / "sift_query.bin"
+    monkeypatch.setattr(sys, "argv", ["sift.py", "base", "queries", str(out)])
+    monkeypatch.setattr(sift, "convert", lambda src, dest, spec: dest.write_bytes(b"verified"))
+    link = Path.hardlink_to
+
+    def fail(dest, src):
+        if dest == pool:
+            if failure == "unsupported":
+                raise OSError("hard links unsupported")
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+            pool.write_bytes(b"other")
+            if failure == "edited":
+                queries.write_bytes(b"other")
+        link(dest, src)
+
+    monkeypatch.setattr(Path, "hardlink_to", fail)
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            sift.main()
+    else:
+        with pytest.raises(SystemExit, match="hard links" if failure == "unsupported" else "already exists"):
+            sift.main()
+    assert queries.read_bytes() == (b"other" if failure == "edited" else b"verified")
+    if failure in ("collision", "edited"):
+        assert pool.read_bytes() == b"other"
+        return
+    assert not pool.exists()
+    inode = queries.stat().st_ino
+    monkeypatch.setattr(Path, "hardlink_to", link)
+    sift.main()
+    assert queries.stat().st_ino == inode
+    assert pool.read_bytes() == b"verified"
+
+
+@pytest.mark.parametrize("existing", [b"verifie", b"verifieD", b"verified!", None])
+def test_sift_refuses_an_unverified_query_file(tmp_path, monkeypatch, existing):
+    queries = tmp_path / "sift_query.bin"
+    if existing is None:
+        target = tmp_path / "other"
+        target.write_bytes(b"verified")
+        queries.symlink_to(target)
+    else:
+        queries.write_bytes(existing)
+    monkeypatch.setattr(sys, "argv", ["sift.py", "base", "queries", str(tmp_path)])
+    monkeypatch.setattr(sift, "convert", lambda src, dest, spec: dest.write_bytes(b"verified"))
+    with pytest.raises(SystemExit, match="differs|regular file"):
+        sift.main()
+    assert not (tmp_path / "sift_base_prefix10M.bin").exists()
+    assert queries.is_symlink() if existing is None else queries.read_bytes() == existing
+
+
+def test_metric_reaches_truth_and_smoke_and_keeps_caches_separate(monkeypatch):
+    # The kit requires WORK on disk, while pytest's normal temporary directory can be on tmpfs.
+    filesystem = subprocess.check_output(["stat", "-f", "-c", "%T", HERE], text=True).strip()
+    if filesystem in ("tmpfs", "ramfs"):
+        pytest.skip(f"the kit requires disk-backed WORK, but the checkout is on {filesystem}")
+    with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+        check_metric(Path(tmp), monkeypatch)
+
+
+def check_metric(tmp_path, monkeypatch):
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    for name in [
+        "run_ab.sh",
+        "SHA256SUMS",
+        *(line.split()[1] for line in (HERE / "SHA256SUMS").read_text().splitlines()),
+    ]:
+        shutil.copy(HERE / name, kit)
+    work = tmp_path / "work"
+    build = work / "build-local"
+    driver = build / "target/streaming-bench/release/streaming-bench"
+    driver.parent.mkdir(parents=True)
+    driver.write_text("""#!/usr/bin/env bash
+set -eu
+action=$1
+shift
+while (($#)); do
+    case "$1" in
+        --out) out=$2 ;;
+        --metric) metric=$2 ;;
+    esac
+    shift
+done
+case "$action" in
+    gen) echo "$metric" >> "$KIT_WORK/gen"; echo '{"rows":1}' > "$out"; touch "$out.tune" ;;
+    aging-pool) echo pool > "$out" ;;
+    run) echo "$metric" >> "$KIT_WORK/run.log"; echo '{}' >> "$out" ;;
+esac
+""")
+    driver.chmod(0o755)
+    (build / "truth-key").write_text("test")
+    (build / "passed").mkdir()
+    (build / "fake").mkdir()
+    so = build / "fake/libbk_fake.so"
+    so.write_bytes(b"fake")
+    (build / "passed/fake").write_text(hashlib.sha256(so.read_bytes()).hexdigest() + "  -\n")
+    (kit / "fake.tsv").write_text("fake\tfake\t{}\n")
+    monkeypatch.setenv("KIT_SETTINGS", str(kit / "fake.tsv"))
+    subprocess.run(["bash", "-n", driver], check=True)
+    monkeypatch.setenv("KIT_WORK", str(work))
+    monkeypatch.setenv("KIT_SRC", str(tmp_path))
+    monkeypatch.setenv("KIT_POOL_SOURCE", str(tmp_path / "pool"))
+    monkeypatch.setenv("KIT_QUERIES_SOURCE", str(tmp_path / "queries"))
+    monkeypatch.delenv("KIT_METRIC", raising=False)
+    for metric, suffix in (("cos", ""), ("l2", "-l2")):
+        if suffix:
+            monkeypatch.setenv("KIT_METRIC", metric)
+        for label in ("truth-100k", "smoke"):
+            monkeypatch.setenv("OUT", label)
+            subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
+            assert (kit / f"results{suffix}" / label).is_dir()
+        assert len(list((work / f"truth-test{suffix}").glob("*.bin"))) == 3
+        assert (work / f"run{suffix}").is_dir()
+    assert (work / "gen").read_text().splitlines() == ["cos"] * 4 + ["l2"] * 4
+    assert (work / "run.log").read_text().splitlines() == ["cos"] * 2 + ["l2"] * 2
+    monkeypatch.setenv("KIT_METRIC", "invalid")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
+
+
+def test_summary_rejects_mixed_metrics_even_if_one_run_crashed(tmp_path):
+    run(tmp_path, "a-1m-write-r1", row(metric="cosine"))
+    run(tmp_path, "b-1m-write-r1", ran="program failed")
+    (tmp_path / "b-1m-write-r1/LINE").write_text("b metric l2\n")
+    with pytest.raises(SystemExit, match="each metric separately"):
+        summary.counted([tmp_path])
 
 
 def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):

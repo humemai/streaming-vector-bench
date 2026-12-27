@@ -20,7 +20,11 @@ sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: run
 set -a; . ./config.env; set +a
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 unset CARGO_TARGET_DIR
-R="$HERE/results/$OUT"; mkdir -p "$R"
+# Keep the original paths for cosine and a separate namespace for L2.
+suffix=""
+if [ "$METRIC" = l2 ]; then suffix="-l2"; fi
+RESULTS="$HERE/results$suffix"
+R="$RESULTS/$OUT"; mkdir -p "$R"
 refuse() { echo "KIT FAIL $1" | tee -a "$R/console.txt" >&2; exit "${2:-4}"; }
 fail() { refuse "$1" "${2:-3}"; }
 mkdir -p "$WORK/tmp"
@@ -33,7 +37,7 @@ cg="/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)"
 BUILD="$WORK/build-$COMMIT"; SRC="${KIT_SRC:-$BUILD/src}"
 D="$BUILD/target/streaming-bench/release/streaming-bench"
 # the exact answers are named after the sources that decide their bytes (written by build), so a new commit that changes only adapters keeps them
-TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)"
+TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)$suffix"
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
 declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=() HEAP_OF=()
@@ -80,7 +84,7 @@ warmth() { uv run --no-project python -I -B "$HERE/warm.py" "$@"; }
 gen() { # pool n ops mix out extra... : the truth file and, beside it, the answers of the effort queries (<file>.tune); the truth file is moved last
     local p="$1" n="$2" ops="$3" mix="$4" o="$5"; shift 5
     [ -s "$o" ] && return 0
-    "$D" gen --pool "$p" --queries "$QUERIES_SOURCE" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric cos --seed "$SEED" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 &&
+    "$D" gen --pool "$p" --queries "$QUERIES_SOURCE" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric "$METRIC" --seed "$SEED" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 &&
         mv "$o.tmp.tune" "$o.tune" && mv "$o.tmp" "$o"
 }
 aging_pool() { # source n ops settle out extra...
@@ -90,9 +94,9 @@ aging_pool() { # source n ops settle out extra...
 }
 run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
-    w="$WORK/run/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
+    w="$WORK/run$suffix/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "$mix" \
-        --metric cos --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
+        --metric "$METRIC" --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
 }
@@ -143,7 +147,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
     if [ -z "${KIT_ANY_HEAT:-}" ]; then heat > /dev/null || refuse "cannot read the heat counter $heat_file (KIT_ANY_HEAT=1 runs without the heat check)"; fi
     if [ -f "$R/RAN" ]; then # made with another line: kept beside the results that are read
-        local old f; old="$HERE/results/old/$OUT-$(sha256sum < "$R/LINE" | cut -c1-8)"; mkdir -p "$old"
+        local old f; old="$RESULTS/old/$OUT-$(sha256sum < "$R/LINE" | cut -c1-8)"; mkdir -p "$old"
         for f in result.jsonl env.txt load.tsv LINE RAN; do [ ! -f "$R/$f" ] || mv "$R/$f" "$old/$f"; done
     fi
     # no deep sleep of the cores while the run is timed: the request holds as long as the file is open
@@ -249,7 +253,7 @@ case "$OUT" in
         warmth keep "$KEEP_HOURS" "$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH_WRITE")" "$AGING_POOL:0:all" 2>&1 | tee -a "$R/console.txt" || fail keep ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
-        t="$WORK/tmp/smoke-write.bin"; p="$WORK/tmp/smoke-pool.bin"; ta="$WORK/tmp/smoke-aging.bin"
+        t="$WORK/tmp/smoke-write$suffix.bin"; p="$WORK/tmp/smoke-pool$suffix.bin"; ta="$WORK/tmp/smoke-aging$suffix.bin"
         rm -f "$t" "$p" "$ta"
         gen "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$t" --first-row "$SMOKE_START" "${RANGES[@]}" || fail "truth of the write stream"
         aging_pool "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_AGING_OPS" "$SMOKE_SETTLE_OPS" "$p" --first-row "$SMOKE_START" || fail "aging pool"
@@ -272,7 +276,7 @@ case "$OUT" in
             --claims "100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging,1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging" \
             "${LIBS[@]}" | tee "$R/order.txt" ;;
     summary)
-        uv run --no-project python -I -B "$HERE/summary.py" "$HERE/results" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
+        uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
         cat "$R/tables.md" ;;
     *)
         [[ "$OUT" =~ ^([a-z0-9-]+)-(100k|1m)-(write|aging)-r[1-5]$ ]] || refuse "unknown label $OUT" 2
@@ -288,6 +292,7 @@ case "$OUT" in
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
         line="$l $(params_of "$l") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"
