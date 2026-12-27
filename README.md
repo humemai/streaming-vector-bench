@@ -31,7 +31,7 @@ I found no other study that runs this many published libraries through the same 
 
 ## Results
 
-These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets. Both workloads share the eight performance cores, with at most four runs in total. A library needs three complete runs of each workload at that size.
+These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets. Both workloads share the eight performance cores, with at most four runs in total. Each run has a two-CPU quota for the driver, library, and background threads together. See the [thread and memory controls](docs/paired.md#threads-and-memory). A library needs three complete runs of each workload at that size.
 
 One table for each size, with both tests side by side. After the load, each library gets the lowest search effort that reaches recall@10 of 0.97. That effort then stays the same, and the tables show the recall and the times that came out while the vectors changed.
 
