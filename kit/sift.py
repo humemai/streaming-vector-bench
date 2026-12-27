@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import signal
 import struct
 import sys
 import tempfile
@@ -47,7 +48,7 @@ def main():
         sys.exit(f"{pool} already exists")
     # Only complete, verified files get linked. A retry can reuse a matching query file
     # after interruption between links. Never unlink a path another writer could replace.
-    with tempfile.TemporaryDirectory(dir=args.directory) as tmp:
+    with tempfile.TemporaryDirectory(dir=args.directory, prefix=".sift-stage-") as tmp:
         staged = Path(tmp)
         staged_queries = staged / queries.name
         convert(args.queries, staged_queries, QUERIES)
@@ -70,5 +71,13 @@ def main():
             sys.exit(f"cannot install the files in {args.directory}; use a filesystem with hard links: {exc}")
 
 
+def interrupted(signum, _frame):
+    # Let the temporary directory unwind on terminal hangup and ordinary termination.
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, interrupted)
     main()
