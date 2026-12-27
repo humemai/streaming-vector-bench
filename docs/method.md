@@ -16,6 +16,8 @@ One thread sends the operations in order, one at a time. The second thread is fo
 | 100,000 vectors | 810,000 | 306,774 | 34,059 | 3.07 |
 | 1,000,000 vectors | 1,500,000 | 568,287 | 63,323 | 0.57 |
 
+An update gives a stored row a new vector under the same id. In the write-heavy test it is the vector of another text. In the sliding window it is the old vector moved 10 to 30% of the way toward the vector of another text, as after an edit of the text (cosine similarity to the old vector: 0.988 on average, never below 0.956).
+
 At 100,000 vectors the rows are replaced about three times over. At 1,000,000 vectors a little more than half of them are replaced (0.57), so the test at that size says less about very long use.
 
 ## The search effort

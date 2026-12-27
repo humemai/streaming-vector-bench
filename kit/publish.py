@@ -18,9 +18,9 @@ PATH = re.compile(
 
 
 def cleaned(x):
-    """The same JSON value with every absolute path cut to what the run made itself, or named as removed."""
+    """The same JSON value with every absolute path cut to what the run made itself, or named as removed. A path with a space in it is not recognized."""
     if isinstance(x, dict):
-        out = {cleaned(k): cleaned(v) for k, v in x.items()}
+        out = {cleaned(k): "(path removed)" if k == "path" else cleaned(v) for k, v in x.items()}
         if len(out) < len(x):
             sys.exit(f"publish: two of these names are the same without their paths: {', '.join(x)}")
         return out

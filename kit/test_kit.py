@@ -206,6 +206,12 @@ def test_runs_of_different_lines_are_not_mixed_and_trials_are_left_out(tmp_path)
     assert "not comparable" not in text and due == ["a-100k-write-r2 a-100k-write-r3"]
 
 
+def test_a_run_replaced_under_a_later_label_is_not_due(tmp_path):
+    for i in (1, 2, 4):
+        run(tmp_path, f"a-100k-write-r{i}", row())
+    assert summary.full_table(summary.counted([tmp_path]), ["a"], "100k", "write")[1] == []
+
+
 def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
     for i, waited in ((1, 1), (2, 2), (3, 0)):
         run(
@@ -269,6 +275,7 @@ def test_publish_takes_out_paths_and_changes_no_figure(tmp_path):
     (run_dir / "env.txt").write_text("data in /x/y/z\n")
     with pytest.raises(SystemExit, match="has a path"):
         publish.copy(run_dir, tmp_path / "again")
+    assert publish.cleaned({"path": "/bench.scope"}) == {"path": "(path removed)"}
     with pytest.raises(SystemExit, match="the same without their paths"):
         publish.cleaned({"/x/a": 3, "/x/b": 5})
 
