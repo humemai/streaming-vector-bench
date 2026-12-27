@@ -765,6 +765,41 @@ def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study
     assert not excluded and runs[d.name].failure == "stopped early"
 
 
+def test_completed_java_run_with_unparseable_diagnostics(tmp_path):
+    lib = paired.Library("lucene", "lucene", "{}", {})
+    opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+    error = '{"stats_error":"first line\nsecond line"}'
+    folder = paired_run(
+        tmp_path,
+        lib,
+        "write",
+        1,
+        adapter_stats_load=error,
+        adapter_stats_end=error,
+        vectors_borrowed=False,
+        vectors_caller_must_keep_bytes_after_load=0,
+        vectors_caller_must_keep_bytes_end=0,
+    )
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["checkpoints"][1]["adapter_stats"] = error
+    file.write_text(json.dumps(record))
+    with (folder / "env.txt").open("a") as out:
+        out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
+    runs, excluded = paired.collect([tmp_path], {"lucene": lib}, "cohere")
+    assert not excluded and runs[folder.name].values[6:8] == (100, 50)
+
+
+def test_paired_rejects_bad_checkpoint_stats_for_borrowed_vectors(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1)
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["checkpoints"][1]["adapter_stats"] = "invalid"
+    file.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="invalid statistics for borrowed vectors"):
+        paired.collect([tmp_path], study, "cohere")
+
+
 def test_java_stats_failure_uses_launch_evidence(tmp_path):
     lib = paired.Library("jvector", "jvector", "{}", {})
     opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"

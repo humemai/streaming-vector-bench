@@ -272,8 +272,18 @@ def figures(row, share):
         for phase, key in (("load", "after_load"), ("end", "end")):
             borrowed = row[f"adapter_stats_{phase}"]["borrowed_bytes"]
             require(borrowed == row[f"vectors_caller_must_keep_bytes_{key}"], "inconsistent borrowed bytes")
-    for stats in (row["adapter_stats_load"], row["adapter_stats_end"], *(c.get("adapter_stats") for c in checks)):
-        if stats and "borrowed_bytes" in stats:
+    # The driver preserves unparseable adapter diagnostics as strings. Only
+    # adapters borrowing caller storage need these stats for memory accounting.
+    for source, key in [
+        (row, "adapter_stats_load"),
+        (row, "adapter_stats_end"),
+        *((c, "adapter_stats") for c in checks),
+    ]:
+        stats = source.get(key)
+        if stats is not None and not isinstance(stats, dict):
+            require(not row["vectors_borrowed"], "invalid statistics for borrowed vectors")
+            source[key] = {}
+        elif stats and "borrowed_bytes" in stats:
             count(stats["borrowed_bytes"], "borrowed bytes")
     return (
         number(checks[0]["idle_p99_us"], "initial p99") / 1000,
