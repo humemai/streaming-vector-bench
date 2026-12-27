@@ -140,6 +140,11 @@ watch_load() { # one line a minute: seconds, cores busy with other work, loadavg
 
 timed() { # line library mix n ops pool truth span : a counted run
     local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
+    case "${ADAPTER[$l]}" in
+        lucene|jvector)
+            [[ -z "${_JAVA_OPTIONS:-}" && -z "${JAVA_TOOL_OPTIONS:-}" && -z "${JDK_JAVA_OPTIONS:-}" ]] ||
+                refuse "unset _JAVA_OPTIONS, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS before timing Java" 4 ;;
+    esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"

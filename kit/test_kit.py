@@ -763,3 +763,24 @@ def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study
         out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not excluded and runs[d.name].failure == "stopped early"
+
+
+def test_java_stats_failure_uses_launch_evidence(tmp_path):
+    lib = paired.Library("jvector", "jvector", "{}", {})
+    opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
+    error = {"stats_error": "statistics unavailable"}
+    folder = paired_run(
+        tmp_path, lib, "write", 1, adapter_stats_load=error, adapter_stats_end=error, ops_done=10, aborted_at_op=10
+    )
+    with pytest.raises(ValueError, match="unverified Java launch"):
+        paired.collect([tmp_path], {"jvector": lib}, "cohere")
+    with (folder / "env.txt").open("a") as out:
+        out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
+    runs, excluded = paired.collect([tmp_path], {"jvector": lib}, "cohere")
+    assert not excluded and runs[folder.name].failure == "stopped early"
+    file = folder / "result.jsonl"
+    record = json.loads(file.read_text())
+    record["adapter_stats_load"] = {"jvm_args": "-Xmx1g"}
+    file.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="JVM heap"):
+        paired.collect([tmp_path], {"jvector": lib}, "cohere")

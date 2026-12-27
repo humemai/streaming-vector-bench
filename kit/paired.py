@@ -148,7 +148,7 @@ def build(folder, lib, size, mix, metric, env):
     return commit, *hashes
 
 
-def identity(row, label, lib, size, mix, dataset):
+def identity(row, label, lib, size, mix, dataset, verified_launch):
     metric, dim = DATASETS[dataset]
     n = SIZES[size]
     ops, rows = STREAMS[size, mix]
@@ -184,7 +184,13 @@ def identity(row, label, lib, size, mix, dataset):
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
     )
     if lib.adapter in ("lucene", "jvector"):
-        flags = row["adapter_stats_end"]["jvm_args"].split()
+        flags = []
+        for phase in ("adapter_stats_load", "adapter_stats_end"):
+            stats = row.get(phase)
+            if isinstance(stats, dict) and "jvm_args" in stats:
+                require(isinstance(stats["jvm_args"], str), "invalid JVM arguments")
+                flags.append(stats["jvm_args"].split())
+        require(verified_launch or flags, "unverified Java launch options")
         heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
         # These are the fixed x86 bridge options and the entire study override. Accepting
         # extra flags would also allow aliases such as -XX:MaxHeapSize to override -Xmx.
@@ -198,7 +204,7 @@ def identity(row, label, lib, size, mix, dataset):
             "-XX:ActiveProcessorCount=2",
             "-XX:+UseG1GC",
         ]
-        require(flags == expected_flags, "unexpected JVM heap or options")
+        require(all(args == expected_flags for args in flags), "unexpected JVM heap or options")
     truth = row["truth"]
     match(
         truth,
@@ -309,6 +315,7 @@ def read(folder, lib, size, mix, dataset):
     require(marker in ("result", *FAILURES), f"unknown RAN marker {marker!r}")
     env = (folder / "env.txt").read_text()
     binary = build(folder, lib, size, mix, DATASETS[dataset][0], env)
+    verified_launch = False
     if lib.adapter in ("lucene", "jvector"):
         heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
         options = f"{heap} -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
@@ -317,13 +324,14 @@ def read(folder, lib, size, mix, dataset):
         if recorded or marker in FAILURES[:2]:
             digest = hashlib.sha256(options.encode()).hexdigest()
             require(recorded == [f"JVM options SHA256 {digest}"], "unverified Java launch options")
+            verified_launch = True
     if marker in FAILURES[:2]:
         # A kill can interrupt the JSON write. Only the marker and provenance count.
         return Attempt(binary, None, marker, ()), 0
     lines = (folder / "result.jsonl").read_text().splitlines()
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
-    identity(row, folder.name, lib, size, mix, dataset)
+    identity(row, folder.name, lib, size, mix, dataset, verified_launch)
     failure = outcome(row, marker)
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
