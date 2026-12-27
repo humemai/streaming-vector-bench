@@ -481,14 +481,25 @@ pub(crate) fn tune_effort(
     Ok((effort, target_met, sweep))
 }
 
-/// What the process holds above what the driver held before the adapter was opened, now: anonymous memory, mapped pages of its own files, and
-/// shared memory.
-fn library_now(base: Now) -> Value {
-    let m = memstat::now();
-    let anon = m.anon_kib.saturating_sub(base.anon_kib);
-    let file = m.file_kib.saturating_sub(base.file_kib);
-    let shmem = m.shmem_kib.saturating_sub(base.shmem_kib);
-    json!({"anon_kib": anon, "file_kib": file, "shmem_kib": shmem, "total_kib": anon + file + shmem})
+/// Subtract the baseline from total RSS once. Each component reports its own increase,
+/// so a drop in file-backed pages can offset anonymous growth in the total.
+fn library_rss(m: Now, base: Now) -> Value {
+    json!({
+        "anon_kib": m.anon_kib.saturating_sub(base.anon_kib),
+        "file_kib": m.file_kib.saturating_sub(base.file_kib),
+        "shmem_kib": m.shmem_kib.saturating_sub(base.shmem_kib),
+        "total_kib": m.total_kib.saturating_sub(base.total_kib),
+    })
+}
+
+/// The component peaks are sampled independently. The total uses the larger of VmHWM and sampled RSS.
+fn library_peak(p: memstat::Peak, base: Now) -> Value {
+    json!({
+        "anon_kib": p.anon.saturating_sub(base.anon_kib),
+        "file_kib": p.file.saturating_sub(base.file_kib),
+        "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib),
+        "sampled_total_kib": p.sampled.saturating_sub(base.total_kib),
+    })
 }
 
 /// Search time at equal recall on the index as it is now: the effort that `search_effort` finds for `target` on the tuning queries against
@@ -770,10 +781,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     // the first checkpoint, scored (not used for the choice)
     let (r0, mut lat0) = score(&idx, &scored, &truth[0], effort)?;
+    let m = memstat::now();
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99),
-        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_now(base_after_load)});
+        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_rss(m, base_after_load)});
     if aging {
-        let m = memstat::now();
         ckpt0["label"] = json!("load");
         ckpt0["renewals"] = json!(0.0);
         ckpt0["mem"] = json!({"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib});
@@ -1009,7 +1020,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                     "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
                     "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
                     "adapter_stats": as_json(&idx.stats()?),
-                    "library": library_now(base_after_load),
+                    "library": library_rss(m, base_after_load),
                     "quiet_wait_s": waited.map(|x| x.0), "quiet_wait_ended": waited.map(|x| x.1),
                 });
                 if aging {
@@ -1071,12 +1082,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let peak_stream = sampler.close(3, || {});
     let live_end = memstat::size_under(&live).allocated;
     let end = memstat::now();
-    let library_end = library_now(base_after_load);
+    let library_end = library_rss(end, base_after_load);
     // the same reading once freed heap memory has gone back: only here, after the last operation of the stream, so no library runs the stream
     // on a trimmed heap. The searches of `equal_recall_end` come after it, for every library alike, each timed after an untimed pass
     memstat::trim_heap();
     let end_trimmed = memstat::now();
-    let library_end_trimmed = library_now(base_after_load);
+    let library_end_trimmed = library_rss(end_trimmed, base_after_load);
     let majflt1 = memstat::major_faults();
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = memstat::Size::default();
@@ -1140,12 +1151,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .unwrap_or(0),
     );
     let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
-    // a phase's peaks above what the driver held before the adapter was opened: the total is the kernel's high-water mark, and the sampled
-    // anonymous and file-backed peaks split it
-    let library = |p: memstat::Peak, base: Now| {
-        json!({"anon_kib": p.anon.saturating_sub(base.anon_kib), "file_kib": p.file.saturating_sub(base.file_kib),
-            "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib), "sampled_total_kib": p.sampled.saturating_sub(base.total_kib)})
-    };
     let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
     let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
     let hwm_ge_sampled: Vec<bool> = peaks.iter().map(|p| p.hwm >= p.sampled).collect();
@@ -1202,9 +1207,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
             "driver_peak_before_open_kib": driver_peak,
-            "library_peak_load": library(peak_load, base), "library_peak_save": library(peak_save, base_after_load),
-            "library_peak_tune": library(peak_tune, base_after_load), "library_peak_save_and_tune": library(save_and_tune, base_after_load),
-            "library_peak_stream": library(peak_stream, base_after_load), "library_peak_end": library(peak_end, base_after_load),
+            "library_peak_load": library_peak(peak_load, base), "library_peak_save": library_peak(peak_save, base_after_load),
+            "library_peak_tune": library_peak(peak_tune, base_after_load), "library_peak_save_and_tune": library_peak(save_and_tune, base_after_load),
+            "library_peak_stream": library_peak(peak_stream, base_after_load), "library_peak_end": library_peak(peak_end, base_after_load),
             "sampled_over_hwm_kib": {"load": over[0], "save": over[1], "tune": over[2], "stream": over[3], "end": over[4]},
             "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
             "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
@@ -1213,7 +1218,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,
             "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
             "peak_save_and_tune": raw(save_and_tune), "peak_stream": raw(peak_stream), "peak_end": raw(peak_end),
-            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). total_kib is VmHWM, reset at each phase start; anon_kib and file_kib are sampled every 20 ms. The pool file is not mapped"
+            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). Peak total_kib uses the larger of VmHWM (reset at each phase start) and sampled RSS. The sampler reads every 20 ms. Library totals subtract the total baseline once. Each component reports its own increase, floored at zero. The pool file is not mapped"
         },
         "pool_pages": {
             "in_process_rss": false, "used_bytes": shape.rows as u64 * dim as u64 * 4,
@@ -1333,6 +1338,35 @@ mod tests {
     use super::*;
 
     const GRID: [f64; 6] = [10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+
+    #[test]
+    fn falling_file_rss_offsets_anon_growth_in_the_total() {
+        let base = Now {
+            anon_kib: 100,
+            file_kib: 80,
+            shmem_kib: 20,
+            total_kib: 200,
+        };
+        let end = Now {
+            anon_kib: 160,
+            file_kib: 40,
+            shmem_kib: 20,
+            total_kib: 220,
+        };
+        let peak = memstat::Peak {
+            anon: end.anon_kib,
+            file: base.file_kib,
+            sampled: end.total_kib,
+            hwm: end.total_kib,
+        };
+        let reading = library_rss(end, base);
+        assert_eq!(
+            reading,
+            json!({"anon_kib": 60, "file_kib": 0, "shmem_kib": 0, "total_kib": 20})
+        );
+        assert_eq!(reading["total_kib"], library_peak(peak, base)["total_kib"]);
+        assert_eq!(library_rss(Now::default(), base)["total_kib"], 0);
+    }
 
     #[test]
     fn fresh_control_matches_adjusted_effort_only_when_reported() {
