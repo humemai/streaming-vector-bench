@@ -170,6 +170,7 @@ def counted(folders):
     """{label: folder of its counted run} over several results folders. Not counted: a run with a KIT_ANY_ override (a trial outside the limits), and one
     in which more than FROM_DISK of the searches waited for the disk (it is due again)."""
     runs = {}
+    metrics = set()
     for folder in folders:
         for ran in sorted(folder.glob("*/RAN")):
             d = ran.parent
@@ -182,6 +183,17 @@ def counted(folders):
                 continue
             if d.name in runs:
                 sys.exit(f"{d.name} has a counted run in two folders: {runs[d.name]} and {d}")
+            line = (d / "LINE").read_text().strip() if (d / "LINE").is_file() else ""
+            metric = "l2" if line.endswith(" metric l2") else "cosine"
+            # A crash can leave only LINE. Older cosine runs have no metric in LINE.
+            if (d / "result.jsonl").is_file() and (rows := (d / "result.jsonl").read_text().splitlines()):
+                recorded = json.loads(rows[-1]).get("metric", metric)
+                if line and recorded != metric:
+                    sys.exit(f"{d.name}: LINE and result.jsonl disagree on the metric")
+                metric = recorded
+            metrics.add(metric)
+            if len(metrics) > 1:
+                sys.exit("summarize each metric separately")
             runs[d.name] = d
     return runs
 

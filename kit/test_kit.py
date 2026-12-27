@@ -1,15 +1,19 @@
 """Tests of the kit's scripts on made-up data: uv run --no-project --with pytest pytest test_kit.py"""
 
+import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import heat
 import order
 import publish
 import pytest
+import sift
 import summary
 
 HERE = Path(__file__).parent
@@ -180,6 +184,102 @@ def test_scored_and_effort_queries_must_not_overlap(tmp_path):
             "--start", "0", "--rows", "20"]  # fmt: skip
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "10:10"]).returncode == 0
     assert subprocess.run([*base, "--scored", "0:10", "--effort", "5:10"]).returncode != 0
+
+
+def test_sift_checks_the_prefix_and_queries_before_exposing_any_output(tmp_path, monkeypatch):
+    base, queries = tmp_path / "base", tmp_path / "queries"
+    out = tmp_path / "out"
+    data = bytes(range(256))
+    base.write_bytes(struct.pack("<II", 1_000_000_000, 128) + data)
+    queries.write_bytes(struct.pack("<II", 1, 128) + data[:128])
+    monkeypatch.setattr(sift, "BASE", (1_000_000_000, 2, hashlib.sha256(base.read_bytes()).hexdigest()))
+    monkeypatch.setattr(sift, "QUERIES", (1, 1, hashlib.sha256(queries.read_bytes()).hexdigest()))
+    monkeypatch.setattr(sys, "argv", ["sift.py", str(base), str(queries), str(out)])
+    original = base.read_bytes()
+    for bad in (original[:-1], original + b"x", struct.pack("<II", 2, 128) + data, original[:-1] + b"x"):
+        base.write_bytes(bad)
+        with pytest.raises(SystemExit):
+            sift.main()
+        assert not list(out.iterdir())
+    base.write_bytes(original)
+    sift.main()
+    assert (out / "sift_base_prefix10M.bin").read_bytes() == struct.pack("<II256f", 2, 128, *data)
+    assert (out / "sift_query.bin").read_bytes() == struct.pack("<II128f", 1, 128, *data[:128])
+    with pytest.raises(SystemExit, match="already exists"):
+        sift.main()
+
+
+def test_metric_reaches_truth_and_smoke_and_keeps_caches_separate(monkeypatch):
+    # The kit requires WORK on disk, while pytest's normal temporary directory can be on tmpfs.
+    with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+        check_metric(Path(tmp), monkeypatch)
+
+
+def check_metric(tmp_path, monkeypatch):
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    for name in [
+        "run_ab.sh",
+        "SHA256SUMS",
+        *(line.split()[1] for line in (HERE / "SHA256SUMS").read_text().splitlines()),
+    ]:
+        shutil.copy(HERE / name, kit)
+    work = tmp_path / "work"
+    build = work / "build-local"
+    driver = build / "target/streaming-bench/release/streaming-bench"
+    driver.parent.mkdir(parents=True)
+    driver.write_text("""#!/usr/bin/env bash
+set -eu
+action=$1
+shift
+while (($#)); do
+    case "$1" in
+        --out) out=$2 ;;
+        --metric) metric=$2 ;;
+    esac
+    shift
+done
+case "$action" in
+    gen) echo "$metric" >> "$KIT_WORK/gen"; echo '{"rows":1}' > "$out"; touch "$out.tune" ;;
+    aging-pool) echo pool > "$out" ;;
+    run) echo "$metric" >> "$KIT_WORK/run.log"; echo '{}' >> "$out" ;;
+esac
+""")
+    driver.chmod(0o755)
+    (build / "truth-key").write_text("test")
+    (build / "passed").mkdir()
+    (build / "fake").mkdir()
+    so = build / "fake/libbk_fake.so"
+    so.write_bytes(b"fake")
+    (build / "passed/fake").write_text(hashlib.sha256(so.read_bytes()).hexdigest() + "  -\n")
+    (kit / "fake.tsv").write_text("fake\tfake\t{}\n")
+    monkeypatch.setenv("KIT_SETTINGS", str(kit / "fake.tsv"))
+    subprocess.run(["bash", "-n", driver], check=True)
+    monkeypatch.setenv("KIT_WORK", str(work))
+    monkeypatch.setenv("KIT_SRC", str(tmp_path))
+    monkeypatch.setenv("KIT_POOL_SOURCE", str(tmp_path / "pool"))
+    monkeypatch.setenv("KIT_QUERIES_SOURCE", str(tmp_path / "queries"))
+    monkeypatch.delenv("KIT_METRIC", raising=False)
+    for metric, suffix in (("cos", ""), ("l2", "-l2")):
+        if suffix:
+            monkeypatch.setenv("KIT_METRIC", metric)
+        for label in ("truth-100k", "smoke"):
+            monkeypatch.setenv("OUT", label)
+            subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
+            assert (kit / f"results{suffix}" / label).is_dir()
+        assert len(list((work / f"truth-test{suffix}").glob("*.bin"))) == 3
+    assert (work / "gen").read_text().splitlines() == ["cos"] * 4 + ["l2"] * 4
+    assert (work / "run.log").read_text().splitlines() == ["cos"] * 2 + ["l2"] * 2
+    monkeypatch.setenv("KIT_METRIC", "invalid")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
+
+
+def test_summary_rejects_mixed_metrics_even_if_one_run_crashed(tmp_path):
+    run(tmp_path, "a-1m-write-r1", row(metric="cosine"))
+    run(tmp_path, "b-1m-write-r1", ran="program failed")
+    (tmp_path / "b-1m-write-r1/LINE").write_text("b metric l2\n")
+    with pytest.raises(SystemExit, match="each metric separately"):
+        summary.counted([tmp_path])
 
 
 def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):

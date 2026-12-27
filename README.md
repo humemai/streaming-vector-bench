@@ -120,6 +120,20 @@ I probably do not get the best out of every library: each one is used with its d
 
 You can [regenerate the tables](docs/method.md#regenerate-the-tables) from the 196 published runs with just Git and uv. To [repeat the measurements](docs/method.md#running-it), get the vectors, build the three revisions used in 26.12.0, and run both tests at both sizes. For a new adapter, see [adding a library](docs/adding-a-library.md).
 
+### BIGANN SIFT with L2
+
+For a separate run, take bytes 0 through 1,280,000,007 of [the BIGANN base](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/base.1B.u8bin) as `base_prefix10M.u8bin` and the full [public queries](https://dl.fbaipublicfiles.com/billion-scale-ann-benchmarks/bigann/query.public.10K.u8bin) as `query.public.10K.u8bin`. Keep the original headers. The converter checks both files against the SHA256 hashes of these downloads and widens the 128 unsigned bytes per row to float32 without scaling or normalization. Allow about 5.2 GB for the converted files.
+
+From the repository root, use a fresh work directory on disk and keep these exports for all steps. Set `KIT_SETTINGS` to the absolute path of your SIFT settings file.
+
+```bash
+export KIT_METRIC=l2 KIT_DATA="$HOME/sift-data" KIT_WORK="$HOME/sift-work" KIT_SRC="$PWD"
+uv run --no-project python -I kit/sift.py base_prefix10M.u8bin query.public.10K.u8bin "$KIT_DATA"
+OUT=data bash kit/run_ab.sh
+```
+
+The check should report 10,000,000 base rows and 10,000 queries, both with dimension 128. The driver uses the first 5,000 queries, with 500 through 1,499 for effort, 3,000 through 3,999 for scoring, and the rest of those 5,000 for the stream. It recomputes exact L2 neighbors over the live rows at each checkpoint. The [run steps](docs/method.md#running-it) use the same row ranges, seed, and pace of 300 operations per second. Run `build`, `truth-100k`, `truth-1m`, `smoke`, and `order` with this checkout before starting the keepers and timed labels. L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Summarize each metric separately.
+
 ## Limits
 
 One machine, one data set, one process, warm caches, and no tuning of any library. The full list: [limits](docs/limits.md). The machine: [machine](docs/machine.md).
