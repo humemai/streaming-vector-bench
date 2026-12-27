@@ -1,6 +1,7 @@
 """Convert the BIGANN SIFT 10M prefix and 10K public queries to the driver's float32 files."""
 
 import argparse
+import contextlib
 import hashlib
 import os
 import signal
@@ -39,6 +40,17 @@ def convert(source, dest, spec):
     print(f"{source.name}: {rows} rows of {DIM}, SHA256 {expected}")
 
 
+@contextlib.contextmanager
+def staging(directory):
+    global stopping
+    with tempfile.TemporaryDirectory(dir=directory, prefix=".sift-stage-") as tmp:
+        try:
+            yield tmp
+        finally:
+            # The CLI exits after this one conversion. Do not interrupt rmtree.
+            stopping = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("base", "queries", "directory"):
@@ -51,7 +63,7 @@ def main():
         sys.exit(f"{pool} already exists")
     # Only complete, verified files get linked. A retry can reuse a matching query file
     # after interruption between links. Never unlink a path another writer could replace.
-    with tempfile.TemporaryDirectory(dir=args.directory, prefix=".sift-stage-") as tmp:
+    with staging(args.directory) as tmp:
         staged = Path(tmp)
         staged_queries = staged / queries.name
         convert(args.queries, staged_queries, QUERIES)
