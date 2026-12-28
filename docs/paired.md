@@ -1,30 +1,43 @@
 # Cohere and SIFT under the same load
 
-[Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) repeats both tests from fresh builds of the indexes at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. A change in ranking may reflect the data, the metric, or the library's implementation of that metric. Compare libraries within each dataset, size, and workload.
+[Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) uses fresh indexes to test a growing collection and a sliding window at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. A change in ranking may reflect the data, the metric, or the library's implementation of that metric. Compare libraries within each dataset, size, and workload.
 
 The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases/tag/26.12.0) remain a separate Cohere study at 300 operations per second. Its [repeat rule](method.md#repeats) and fixed Java heaps apply only to that release. No old run contributes to the new medians.
 
 ## What counts
 
-- Each library gets three fresh runs of [each workload](method.md#the-two-tests). Only a library that finishes all six with scheduled search p99 at most 100 ms in each run gets numbers for that dataset and size. Show the median and minimum to maximum of each set of three. Three observations give a middle value and show the observed variation. The range is not a confidence interval. A wide spread never triggers a fourth or fifth run.
+- Each library gets three fresh runs of [each workload](#operation-mix). Only a library that finishes all six with scheduled search p99 at most 100 ms in each run gets numbers for that dataset and size. Show the median and minimum to maximum of each set of three. Three observations give a middle value and show the observed variation. The range is not a confidence interval. A wide spread never triggers a fourth or fifth run.
 - Stop scheduling that library at that size on that dataset after the first counted early stop, crash, memory-limit failure, or returned deleted ID. Keep the failed attempt visible and mark unrun labels as skipped. A failure at 1M leaves 100K and the other dataset unaffected. Apply the same rule to the separately listed FAISS scan over 8-bit codes.
 - Replace only attempts invalidated by the [machine rules](method.md#when-a-run-does-not-count). Save the reason and the evidence before retrying the same label. The 5% threshold is for thermal throttling during measured time. Check row residency (at least 99.5%) and searches over 2 ms with a major page fault (more than one in 1,000). Check this before counting an early stop. A slow stream interrupted by disk interference is invalid. The disk rule never excuses a crash, a run that hit its own memory ceiling, or a returned deleted ID. Host averages alone cannot establish interference.
 - [Calibrate search effort](method.md#the-search-effort) after each build on the 1,000 tuning queries. The 0.97 recall@10 target guides effort selection. A subsequent drop in recall stays in the results. Score on 1,000 separate queries against exact neighbors of the current live rows. The scan reference does not supply the exact answers.
 
+## Operation mix
+
+Both workloads target one search and one update of a stored vector per five operations. The other three operations determine whether the collection grows or stays near its starting size. The percentages describe the full trace, including deletes in the burst. The seeded draws give small variations around these targets.
+
+| Test | Search | Add | Update | Delete | How rows change |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Growth (`write` labels) | 20% | 40% | 20% | 20% | Replace a random row's vector with a fresh one. Delete a random live row. |
+| Sliding window (`aging` labels) | 20% | 30% | 20% | 30% | Move a random vector 10% to 30% toward a fresh one. Delete the oldest row first. |
+
+[VStream, section 6.1.4](https://www.vldb.org/pvldb/vol18/p1593-gao.pdf#page=8) simulates one query, three inserts, and one delete. Growth turns one of those inserts into a same-ID update. The window keeps the same target shares of searches and updates and divides the rest equally between adds and deletes. When the window is full, an add triggers a delete. Halfway through, a burst deletes the oldest tenth before the window refills. The driver draws two searches, two updates, and three adds per seven choices on average. Counting the three corresponding deletes gives ten operations.
+
+These are synthetic scenarios. They also differ in arrival order, edit size, and duration. A change in ranking cannot identify the effect of deletion order alone. [The amendment](https://github.com/humemai/streaming-vector-bench/issues/919) followed the start of the earlier 100K series. Discard its qualifications and failures and repeat the controls for the new mixes.
+
 ## Workload length
 
-The write-heavy stream ends at the first multiple of ten operations where obsolete versions would reach 25% in an index without cleanup. Divide updates plus deletes by initial rows plus adds plus updates. Every adapter sees the same sequence even if it immediately reuses storage. The [driver audit](https://github.com/humemai/streaming-vector-bench/commit/d676a0c057c81c4d1ffa4ee214a9f38ea9e8a969) found that the earlier workload ended at 18.7%, missing a 20% rebuild trigger. Individual segments can reach a cleanup threshold at different times.
+The growth stream ends at the first multiple of ten operations where obsolete versions would reach 25% in an index without cleanup. Divide updates plus deletes by initial rows plus adds plus updates. Every adapter sees the same sequence even if it immediately reuses storage. The [driver audit](https://github.com/humemai/streaming-vector-bench/commit/d676a0c057c81c4d1ffa4ee214a9f38ea9e8a969) found that the earlier workload ended at 18.7%, missing a 20% rebuild trigger. The 25% endpoint leaves room to observe behavior after crossing 20%. It sets the trace length. It neither measures actual obsolete storage nor decides whether a run qualifies. For example, [Qdrant's vacuum optimizer](https://qdrant.tech/documentation/ops-optimization/optimizer/) considers individual segments, which can reach their thresholds at different times.
 
-For the sliding window, run until all original IDs have expired and the live count is back at its starting value, rounded to the first qualifying multiple of ten for the checkpoint schedule. This allows three extra replacements at 100K and eight at 1M. [IP-DiskANN](https://arxiv.org/abs/2502.13826) also measures a full window replacement. This study adds updates and a burst of deletes. After the burst, score the first operation that restores the initial live count. The field `settle_ops` counts operations from the end of the burst to that refill.
+For the sliding window, run until all original IDs have expired and the live count is back at its starting value, rounded to the first qualifying multiple of ten for the checkpoint schedule. This allows 5 extra replacements at 100K and 1 at 1M. [IP-DiskANN](https://arxiv.org/abs/2502.13826) also measures a full window replacement. This study adds updates and a burst of deletes. After the burst, score the first operation that restores the initial live count. The field `settle_ops` counts operations from the end of the burst to that refill.
 
 | Size | Workload | Operations | Searches | First disqualifying slow search | Refill after burst (ops) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 100K | Write-heavy | 93,700 | 10,258 | 104 | N/A |
-| 100K | Sliding window | 263,940 | 52,816 | 529 | 16,479 |
-| 1M | Write-heavy | 939,920 | 103,764 | 1,039 | N/A |
-| 1M | Sliding window | 2,639,570 | 528,344 | 5,284 | 163,873 |
+| 100K | Growth | 100,110 | 19,987 | 201 | N/A |
+| 100K | Sliding window | 332,910 | 66,339 | 664 | 23,078 |
+| 1M | Growth | 999,380 | 198,973 | 1,991 | N/A |
+| 1M | Sliding window | 3,333,280 | 666,343 | 6,664 | 233,934 |
 
-These counts come from seed 3. Regenerate the window pools and exact answers for both datasets. Exclude every pilot, including the earlier 500 operations/s runs. No pilot failure disqualifies a library.
+These counts come from seed 3. Regenerate the window pools and both sets of exact answers for each dataset. Exclude every pilot, including the earlier 500 operations/s runs. No pilot failure disqualifies a library.
 
 ## Rate and search latency
 
@@ -57,7 +70,7 @@ Use one scheduler for all kit copies. Record the admission limits, measurements,
 
 ### Validate parallel runs
 
-Before scoring each size, alternate three solo runs of the Cohere HNSWlib write-heavy control with three runs of the same control in a group of four, including the control itself. Keep the binary, settings, seed, data, and resource limits fixed. Record which streams overlap and for how long. Keep all controls separate from the scores.
+Before scoring each size, alternate three solo runs of the Cohere HNSWlib growth control with three runs of the same control in a group of four, including the control itself. Keep the binary, settings, seed, data, and resource limits fixed. Record which streams overlap and for how long. Keep all controls separate from the scores.
 
 **Amendment after the pilot, before scoring.** In [the sharing study](https://github.com/humemai/streaming-vector-bench/issues/916), every shared p99 exceeded the highest solo p99 at the four-job limit. All controls qualified. We chose to measure shared-host performance at this limit. This replaces the earlier rule to reduce concurrency automatically when the shared p99 range lies above the solo range.
 
@@ -85,14 +98,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 9e754349847fa88303eac7219d233271815af95d`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 1a508ca279e27767e32ef9e70858ac06a7479679`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive 9e754349847fa88303eac7219d233271815af95d driver | tar -xf - -C paired-driver
+git archive 1a508ca279e27767e32ef9e70858ac06a7479679 driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
@@ -119,8 +132,7 @@ do
     cp kit/{*.py,config.env,run_ab.sh,sums.sh} "$dir/"
     sed -i -e "s/^COMMIT=.*/COMMIT=$commit/" -e 's/^RATE=.*/RATE=500/' \
       -e 's/^SEARCH_P99_LIMIT_US=.*/SEARCH_P99_LIMIT_US=100000/' -e "s/^P99_DRIVER_SHA256=.*/P99_DRIVER_SHA256=$(cat paired-driver/driver.sha256)/" \
-      -e 's/^AGING_OPS_100k=.*/AGING_OPS_100k=263940/' -e 's/^SETTLE_100k=.*/SETTLE_100k=16479/' \
-      -e 's/^AGING_OPS_1m=.*/AGING_OPS_1m=2639570/' -e 's/^SETTLE_1m=.*/SETTLE_1m=163873/' "$dir/config.env"
+      "$dir/config.env"
     grep -qx 'RATE=500' "$dir/config.env"
     if [[ "$rev" != 0702dc71 ]]; then
       sed 's/streaming-bench/churn-bench/g' kit/run_ab.sh > "$dir/run_ab.sh.new"
@@ -145,10 +157,10 @@ done
 
 Unset `KIT_SRC`, `KIT_SETTINGS`, and all `KIT_ANY_*` overrides. Set `KIT_REPO="$PWD"`, `KIT_JDK` and `BK_JDK` to the JDK 25 directory, and export the JVM options above for 100K. For each copy set `KIT_DATA` to the corresponding vector directory, `KIT_METRIC` to `cos` or `l2`, and `KIT_WORK` to a fresh directory on disk specific to that dataset and revision. Export these variables and keep them the same for every step with that copy.
 
-Set the following environment before the build, smoke checks, and timing. Each copy above pins `RATE=500`, `SEARCH_P99_LIMIT_US=100000`, both window lengths, and the refill positions in its checksummed configuration for both timed workloads at both sizes. The standalone kit defaults to 300 and the smoke check has its own rate. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
+Set the following environment before the build, truth generation, smoke checks, and timing. `KIT_MATCHED=1` maps the kit labels `write` and `aging` to the driver mixes `growth` and `window`. It also selects the matching lengths and a separate truth directory. Leave the `KIT_*OPS*` and `KIT_SETTLE_*` overrides unset. Each copy above pins `RATE=500`, `SEARCH_P99_LIMIT_US=100000`, both window lengths, and the refill positions in its checksummed configuration for both timed workloads at both sizes. The standalone kit defaults to 300 and the smoke check has its own rate. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
 
 ```bash
-export KIT_CORE_write=p KIT_CORE_aging=p
+export KIT_MATCHED=1 KIT_CORE_write=p KIT_CORE_aging=p
 unset OMP_NUM_THREADS OMP_MAX_ACTIVE_LEVELS OMP_THREAD_LIMIT RAYON_NUM_THREADS LANCE_CPU_THREADS
 unset OPENBLAS_NUM_THREADS OPENBLAS_DEFAULT_NUM_THREADS MKL_NUM_THREADS LANCE_IO_THREADS TOKIO_WORKER_THREADS
 unset OMP_NESTED OMP_PLACES OMP_PROC_BIND GOMP_CPU_AFFINITY KMP_AFFINITY
