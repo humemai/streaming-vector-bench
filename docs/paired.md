@@ -18,7 +18,7 @@ Both workloads target one search and one update of a stored vector per five oper
 | Test | Search | Add | Update | Delete | How rows change |
 | --- | ---: | ---: | ---: | ---: | --- |
 | Growth (`write` labels) | 20% | 40% | 20% | 20% | Replace a random row's vector with a fresh one. Delete a random live row. |
-| Sliding window (`aging` labels) | 20% | 30% | 20% | 30% | Move a random vector 10% to 30% toward a fresh one. Delete the oldest row first. |
+| Sliding window (`aging` labels) | 20% | 30% | 20% | 30% | Pick a random live ID and move its vector 10% to 30% toward a fresh one. Keep its original place in the queue. Delete the oldest ID first. |
 
 [VStream, section 6.1.4](https://www.vldb.org/pvldb/vol18/p1593-gao.pdf#page=8) simulates one query, three inserts, and one delete. Growth turns one of those inserts into a same-ID update. The window keeps the same target shares of searches and updates and divides the rest equally between adds and deletes. When the window is full, an add triggers a delete. Halfway through, a burst deletes the oldest tenth before the window refills. The driver draws two searches, two updates, and three adds per seven choices on average. Counting the three corresponding deletes gives ten operations.
 
@@ -57,10 +57,10 @@ Use the [Cohere settings](paired/cohere.tsv) and [SIFT settings](paired/sift.tsv
 
 Lucene and JVector share the same heap ceiling at each size. Leave `-Xms` unset so the JVM chooses the initial heap. Set `-Xmx` to **2 GiB at 100K and 12 GiB at 1M**, the larger of the two [previous heaps](fairness.md#what-is-not-equal) at each size. JVector previously exhausted 8 GiB at 1M. A maximum heap is a ceiling. Measure resident memory including the runtime and native allocations, and count an out-of-memory failure without raising the ceiling.
 
-| Size | JVM options for both bridges | Whole process, write-heavy | Whole process, sliding window |
-| --- | --- | --- | --- |
-| 100K | `-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 8 GiB | 8 GiB |
-| 1M | `-Xmx12g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 20 GiB | 22 GiB |
+| Size | JVM options for both bridges | Whole process, both workloads |
+| --- | --- | --- |
+| 100K | `-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 8 GiB |
+| 1M | `-Xmx12g -XX:ActiveProcessorCount=2 -XX:+UseG1GC` | 22 GiB |
 
 The process limits include the driver and apply to every library. Set both `BK_LUCENE_JVM_OPTS` and `BK_JVECTOR_JVM_OPTS` to the corresponding string before running the label. Unset `_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS`, and `JDK_JAVA_OPTIONS` before timing. Verify `jvm_args` in the load and end statistics when available. The bridge settings replace the adapter's default heap flags. The kit records the SHA256 of the bridge override in `env.txt` before launch. If a Java crash or a statistics error leaves no recorded JVM arguments, the reporter requires this evidence. Treat an unverified launch as a configuration problem and check the original logs.
 
@@ -100,14 +100,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin bbaf4ccba98cafe5bca81f2741842b20ec74d881`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 9dae2df157ba6e02f3f6c6ef98dccc354614b80f`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive bbaf4ccba98cafe5bca81f2741842b20ec74d881 driver | tar -xf - -C paired-driver
+git archive 9dae2df157ba6e02f3f6c6ef98dccc354614b80f driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
@@ -170,8 +170,7 @@ measure() {
   local kit=$1 label=$2 memory
   case "$label" in
     *-100k-write-r*|*-100k-aging-r*) memory=8 ;;
-    *-1m-write-r*) memory=20 ;;
-    *-1m-aging-r*) memory=22 ;;
+    *-1m-write-r*|*-1m-aging-r*) memory=22 ;;
     *) return 2 ;;
   esac
   systemd-run --user --scope -p AllowedCPUs=0-7 -p CPUQuota=200% -p CPUQuotaPeriodSec=100ms \
@@ -207,6 +206,8 @@ uv run --no-project python kit/paired.py next --dataset sift \
 
 ## Read the report
 
-Initial p99 measures searches after loading, before writes. Call p99 measures the search itself during the stream. Scheduled p99 includes time spent waiting behind earlier calls. Mean recall includes the initial checkpoint. The report computes each run's figures first and summarizes the three runs separately for each workload.
+After tuning and before writes, run the 1,000 held-out scoring queries once to warm up the index. Time each query once on the next pass. Use those 1,000 timings for initial p99 and the same answers for initial recall. This gives about ten observations in the slowest 1%. The paired reporter checks the count in `idle_timed_queries`. Later checkpoints retain the shorter latency sample. Neither the warm-up nor the initial timings enter the stream p99.
+
+During the stream, time each search twice. Call p99 measures the search itself during the stream. Scheduled p99 includes time spent waiting behind earlier calls. Mean recall includes the initial checkpoint. The report computes each run's figures first and summarizes the three runs separately for each workload.
 
 Peak and end memory use the [release accounting](method.md#what-is-measured), including original vectors a library needs the caller to keep. Peak covers load, save, stream, and final work. End is taken after asking the C allocator to release unused memory. Both subtract the driver baseline. The paired driver subtracts the baseline once from each RSS total. A decrease in file-backed pages can offset growth in anonymous memory. Individual component increases are clamped at zero, so adding them can overstate the total. The [original release](https://github.com/humemai/streaming-vector-bench/issues/899) handled end memory differently.

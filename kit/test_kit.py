@@ -602,6 +602,7 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
         {"ckpt": i, "op": op, "recall": 0.9 if i else 0.99, "idle_p99_us": rep * 1000}
         for i, op in enumerate(sorted(positions))
     ]
+    checks[0]["idle_timed_queries"] = 1000
     truth = {
         "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": paired.MIX[mix], "n": 100000, "ops": ops,
         "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
@@ -652,6 +653,31 @@ def test_paired_rejects_mixed_core_placement(tmp_path, study, field):
         row[field] = "8-19"
         file.write_text(json.dumps(row))
     with pytest.raises(ValueError, match=folder.name):
+        paired.collect([tmp_path], study, "cohere")
+
+
+@pytest.mark.parametrize("matched,expected", [("0", [8, 8, 20, 22]), ("1", [8, 8, 22, 22])])
+def test_memory_caps_by_protocol(matched, expected, monkeypatch):
+    monkeypatch.setenv("KIT_MATCHED", matched)
+    script = 'source config.env && echo "$MEM_100k_write $MEM_100k_aging $MEM_1m_write $MEM_1m_aging"'
+    caps = subprocess.check_output(["bash", "-c", script], cwd=HERE, text=True)
+    assert list(map(int, caps.split())) == expected
+    if matched == "1":
+        assert [paired.MEMORY[size] for size in ("100k", "1m") for _ in range(2)] == expected
+
+
+@pytest.mark.parametrize("old_count", [None, 200])
+def test_paired_requires_full_initial_timing_pass(tmp_path, study, old_count):
+    folder = paired_run(tmp_path, study["a"], "aging", 1)
+    file = folder / "result.jsonl"
+    row = json.loads(file.read_text())
+    initial = row["checkpoints"][0]
+    if old_count is None:
+        del initial["idle_timed_queries"]
+    else:
+        initial["idle_timed_queries"] = old_count
+    file.write_text(json.dumps(row))
+    with pytest.raises(ValueError, match="initial search timings"):
         paired.collect([tmp_path], study, "cohere")
 
 

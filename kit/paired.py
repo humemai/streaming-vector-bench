@@ -46,7 +46,7 @@ WRITES = {
     ("1m", "aging"): (1_000_001, 666_935, 1_000_001),
 }
 SETTLE = {"100k": 23_078, "1m": 233_934}
-MEMORY = {("100k", "write"): 8, ("100k", "aging"): 8, ("1m", "write"): 20, ("1m", "aging"): 22}
+MEMORY = {"100k": 8, "1m": 22}
 GRID = "10,16,20,24,32,40,48,64,80,96,120,160,192,240,320,384,480,640,800,1000,1500,2000"
 REPS = range(1, 4)
 FAILURES = ("program failed", "killed by the memory limit", "a deleted row came back")
@@ -105,7 +105,7 @@ class Library:
         """Reproduce the exact timed LINE for the matched study."""
         n = SIZES[size]
         ops = STREAMS[size, mix][0]
-        gigabytes = MEMORY[size, mix]
+        gigabytes = MEMORY[size]
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
@@ -161,7 +161,7 @@ def build(folder, lib, size, mix, metric, env):
         require(len(limits) == 1, "missing or ambiguous CPU and memory limits")
         quota, period, memory = map(int, limits[0])
         require(period > 0 and quota == 2 * period, "unexpected CPU quota")
-        require(memory == MEMORY[size, mix] * 2**30, "unexpected memory limit")
+        require(memory == MEMORY[size] * 2**30, "unexpected memory limit")
     hashes = re.findall(r"^([0-9a-f]{64})  -$", env, re.M)
     require(len(hashes) == 2, "expected driver and adapter SHA256 in env.txt")
     return commit, *hashes
@@ -229,6 +229,8 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
             "-XX:+UseG1GC",
         ]
         require(all(args == expected_flags for args in flags), "unexpected JVM heap or options")
+    initial = row["checkpoints"][0]
+    require(initial.get("idle_timed_queries") == 1000, "expected 1,000 initial search timings")
     truth = row["truth"]
     match(
         truth,
