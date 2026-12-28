@@ -4,8 +4,9 @@
     uv run --no-project python kit/paired.py next --dataset sift --settings SETTINGS RESULTS...
 
 Use one dataset per call. Each run uses 500 mixed operations/s and a two-CPU quota on
-performance cores 0-7. Run one size at a time across both datasets and workloads.
-Adapt concurrency to measured contention and RAM, up to 12 runs at 100k or 8 at 1m.
+performance cores 0-7. Finish 100K before starting 1M. Across both datasets and workloads,
+use at most four concurrent jobs, subject to RAM and controller limits. Before scoring each
+size, compare solo and four-job controls. Record actual overlap and slowdown separately.
 Each result directory contains the original kit run folders.
 Use an empty directory for a fresh study. Run next between attempts. Its labels are alternatives,
 one per pending workload. Never overlap attempts for the same dataset, library and size.
@@ -478,7 +479,7 @@ def report(libs, runs, excluded, dataset):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
     print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
-    print("Scheduled search p99 must be at most 100 ms in each run.\n")
+    print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [
         "Library",
@@ -538,11 +539,12 @@ def main(argv=None):
                 file=sys.stderr,
             )
             print(
-                "One size at a time across both datasets and workloads. At most 12 runs at 100k or 8 at 1m.",
+                "Finish 100K before starting 1M. At most four concurrent jobs across both datasets and workloads.",
                 file=sys.stderr,
             )
             print(
-                "Use lower limits for measured contention, available RAM, or a lower controller cap.", file=sys.stderr
+                "Use fewer jobs for RAM or controller limits. Check solo and four-job controls before scoring each size.",
+                file=sys.stderr,
             )
             print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
             for label in schedule(libs, runs):

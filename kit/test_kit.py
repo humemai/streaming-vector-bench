@@ -834,7 +834,9 @@ def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_p
     output = capsys.readouterr()
     assert output.out.splitlines()[:2] == ["a-100k-write-r1", "a-100k-aging-r1"]
     assert "500 mixed operations/s" in output.err
-    assert "12 runs at 100k or 8 at 1m" in output.err
+    assert "Finish 100K before starting 1M" in output.err
+    assert "At most four concurrent jobs" in output.err
+    assert "solo and four-job controls" in output.err
     assert "Never overlap" in output.err
 
 
