@@ -154,7 +154,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
         p99_driver_matches || refuse "pin the p99 driver in config.env and use that exact binary" 4
         from+=(--search-p99-limit-us "$SEARCH_P99_LIMIT_US")
-        line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US"
+        line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US max_lag_s none"
     fi
     if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
@@ -213,6 +213,8 @@ with open(sys.argv[1]) as f:
 limit = record.get("search_p99_limit_us")
 if type(limit) is not int or limit != int(sys.argv[2]) or type(record.get("p99_stopped")) is not bool:
     sys.exit("driver did not confirm the search p99 limit")
+if "max_lag_s" not in record or record["max_lag_s"] is not None:
+    sys.exit("driver did not disable the per-operation delay limit")
 ' "$R/result.jsonl" "$SEARCH_P99_LIMIT_US" || refuse "$l: check the driver version and the search p99 limit" 4
     fi
     [ "$left" = 0 ] || fail "$l: rows left memory during the run: not counted, start keep-<size> and run it again" 4

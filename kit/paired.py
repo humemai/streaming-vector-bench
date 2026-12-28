@@ -28,7 +28,6 @@ DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
 CPUS = "0-7"
 RATE = 500
 SEARCH_P99_LIMIT_US = 100_000
-MAX_LAG_S = 30
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 # Operations, pool rows (including blended updates), and searches for seed 3.
 STREAMS = {
@@ -103,7 +102,7 @@ class Library:
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US}{suffix}"
+            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none{suffix}"
         )
 
 
@@ -183,7 +182,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         tune_queries=1000,
         tune_truth_from_file=True,
     )
-    require(number(row["max_lag_s"], "max_lag_s") == MAX_LAG_S, "unexpected max_lag_s")
+    require(row["max_lag_s"] is None, "unexpected per-operation delay limit")
     adapter = {"qdrant": "qdrant-edge", "rabitq": "rabitqlib"}.get(lib.adapter, lib.adapter)
     if lib.adapter == "svs" and lib.flags.get("so") == "libbk_svs_plain.so":
         adapter = "svs-plain"
@@ -279,21 +278,16 @@ def outcome(row, marker):
     require(p99 <= maxima[0] and (maxima[0] > SEARCH_P99_LIMIT_US) == bool(slow), "inconsistent search maximum")
     require((p99 > SEARCH_P99_LIMIT_US) == (slow >= slow_limit(n)), "inconsistent scheduled p99")
 
-    # The driver checks lag first, including on the search that exhausts the p99 budget.
-    lag = max(maxima) > MAX_LAG_S * 1_000_000
     limit = slow_limit(planned)
     require(slow <= limit, "too many searches over 100 ms")
-    missed = slow == limit and not lag
+    missed = slow == limit
     p99_stopped = missed and done < ops
     match(row, p99_stopped=p99_stopped)
-    stopped = lag or p99_stopped
-    require(aborted == (done if stopped else 0) and (stopped or done == ops), "inconsistent stop")
+    require(aborted == (done if p99_stopped else 0) and (p99_stopped or done == ops), "inconsistent stop")
 
     failures = []
     if missed:
         failures.append("search p99 over 100 ms")
-    elif lag:
-        failures.append("stopped early")
     if deleted:
         failures.append("deleted ID returned")
     return ", ".join(failures)

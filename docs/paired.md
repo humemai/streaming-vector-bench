@@ -26,19 +26,15 @@ For the sliding window, run until all original IDs have expired and the live cou
 
 These counts come from seed 3. Regenerate the window pools and exact answers for both datasets. Exclude every pilot, including the earlier 500 operations/s runs. No pilot failure disqualifies a library.
 
-## Rate and latency limits
+## Rate and search latency
 
 [AIMultiple](https://aimultiple.com/open-source-vector-databases) compares throughput under a 100 ms p99 budget. Here each valid run must have **search p99 at most 100 ms** measured from scheduled arrival through completion. A search at exactly 100 ms still qualifies. Only stream searches count. A slow write can delay later searches.
 
-For a trace with N planned searches, the scorer uses the zero-based rank `round(0.99 × (N − 1))`, with ties rounded up. Subtract that rank from N to get the first disqualifying count above 100 ms. The driver stops as soon as that count is reached. Checking the p99 of a prefix would incorrectly stop a run that could recover. The driver records `planned_searches`, `search_p99_limit_us`, `p99_stopped`, and `max_lag_s`. A separate emergency limit takes precedence if both trigger on the same operation.
+For a trace with N planned searches, the scorer uses the zero-based rank `round(0.99 × (N − 1))`, with ties rounded up. Subtract that rank from N to get the first disqualifying count above 100 ms. The driver stops as soon as that count is reached. Checking the p99 of a prefix would incorrectly stop a run that could recover. The driver records `planned_searches`, `search_p99_limit_us`, `p99_stopped`, and `max_lag_s`. The paired driver records `max_lag_s` as `null`. Search p99 is the only latency criterion. A long write matters through the delay it adds to subsequent searches. An individual delay has no separate cutoff.
 
-Each run schedules **500 mixed operations per second** across searches, adds, updates, and deletes. The [Zilliz VectorDBBench streaming leaderboard](https://zilliz.com/vdbbench-leaderboard) inspired the choice of 500. Its Cohere-10M test inserts 500 rows per second while searches run separately. Here a single ordered stream schedules one operation every 2 ms, even when the previous call takes longer. A slow write can delay the searches behind it. This rate tests whether a library keeps up with this particular mix.
+Each run schedules **500 mixed operations per second** across searches, adds, updates, and deletes. The [Zilliz VectorDBBench streaming leaderboard](https://zilliz.com/vdbbench-leaderboard) inspired the choice of 500. Its Cohere-10M test inserts 500 rows per second while searches run separately. Here a single ordered stream schedules one operation every 2 ms, even when the previous call takes longer. This rate tests whether a library keeps up with this particular mix.
 
-The driver stops after a paced operation finishes **more than 30 seconds after it was due**. This gives a library time to catch up after a brief pause and bounds how far behind it can fall before the driver stops the stream. A single slow call can also cross the limit. The check runs when a call returns. It cannot interrupt a hung call. Recall checks pause the schedule, and the sliding window's back-to-back delete burst is measured separately. Skipping overdue writes would change which rows the next search ought to find.
-
-The 30-second cutoff is a study choice. [TopK Bench](https://www.topk.io/blog/20251201-topk-bench) describes its 60-second query warmup timeout as twice the measurement timeout, implying a 30-second query timeout. Our cutoff includes time spent waiting behind earlier calls. [PostgreSQL pgbench](https://www.postgresql.org/docs/current/pgbench.html) also measures from the scheduled start at a fixed rate. With a configurable latency limit it can skip overdue transactions. Our stream requires every write in order.
-
-In the [182 published library runs](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) at 300 operations per second, excluding the scan, the same 12 libraries at 100K and eight at 1M finished both tests in every repeat under cutoffs of 15, 20, and 30 seconds. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every completed run. Keep a library at a size only if every run of both tests finished and stayed within the cutoff. Report this sensitivity among completed runs separately from the search p99 rule. A stopped stream cannot show whether it would have recovered with more time.
+Recall checks pause the schedule. The sliding window's back-to-back delete burst is measured separately. The driver applies every write in order because skipping one would change the expected neighbors. A stalled process that never returns needs investigation. An interruption without a valid result does not establish a p99 failure.
 
 ## Settings and resources
 
@@ -85,14 +81,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 63f6a5e72f7ba66edd206e9809b3508625530b24`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin de840c8646123c00633b014c43919b9a7c2bf63c`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive 63f6a5e72f7ba66edd206e9809b3508625530b24 driver | tar -xf - -C paired-driver
+git archive de840c8646123c00633b014c43919b9a7c2bf63c driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0

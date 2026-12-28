@@ -513,12 +513,6 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
         "over_2ms_with_major_fault": 0,
     }
     search.update(changes.pop("search", {}))
-    lag = changes.get("aborted_at_op") and not changes.get("p99_stopped")
-    if lag:
-        search["sched_max_us"] = 30_000_001
-        search["over_100ms"] = max(1, search["over_100ms"])
-        if search["over_100ms"] >= paired.slow_limit(search["n"]):
-            search["sched_p99_us"] = 30_000_001
     count = 11 if mix == "write" else 13
     line = lib.line("100k", mix, metric, "local")
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
@@ -549,7 +543,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
         checkpoints=checks, recall_min=0.9, target_met=rep != 3, truth=truth, stream_start_unix_s=100,
         vectors_borrowed=True, vectors_caller_must_keep_bytes_after_load=1 << 20, vectors_caller_must_keep_bytes_end=1 << 20,
         adapter_stats_load={"borrowed_bytes": 1 << 20}, adapter_stats_end={"borrowed_bytes": 1 << 20},
-        search_p99_limit_us=100000, planned_searches=searches, p99_stopped=False, max_lag_s=30.0,
+        search_p99_limit_us=100000, planned_searches=searches, p99_stopped=False, max_lag_s=None,
         search=search, add={"n": done - burst - search["n"], "sched_max_us": 1000},
         update={"n": 0, "sched_max_us": 0}, delete={"n": 0, "sched_max_us": 0},
     )  # fmt: skip
@@ -613,7 +607,11 @@ def test_paired_needs_six_completions_and_keeps_scan_separate(tmp_path, study, c
 @pytest.mark.parametrize(
     "marker,changes,reason",
     [
-        ("result", {"aborted_at_op": 20, "ops_done": 20}, "stopped early"),
+        (
+            "result",
+            {"search": {"over_100ms": 529, "sched_max_us": 100001, "sched_p99_us": 100001}},
+            "search p99 over 100 ms",
+        ),
         ("result", {"violations_deleted_returned": 1}, "deleted ID returned"),
         ("a deleted row came back", {"violations_deleted_returned": 1}, "deleted ID returned"),
         ("program failed", {}, "program failed"),
@@ -663,10 +661,10 @@ def test_stop_reason_does_not_change_the_standalone_repeat_rule():
     assert summary.repeat_lines(lag) == summary.repeat_lines(p99)
 
 
-def test_lag_on_the_51st_search_includes_the_maximum_in_p99(tmp_path, study):
-    folder = paired_run(tmp_path, study["a"], "write", 1, ops_done=255, aborted_at_op=255)
+def test_one_search_over_thirty_seconds_is_not_a_latency_failure(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1, search={"over_100ms": 1, "sched_max_us": 30_000_001})
     runs, excluded = paired.collect([tmp_path], study, "cohere")
-    assert not excluded and runs[folder.name].failure == "stopped early"
+    assert not excluded and not runs[folder.name].failure
 
 
 def test_paired_accepts_the_inclusive_p99_limit(tmp_path, study):
@@ -712,7 +710,7 @@ def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, st
         {"search_p99_limit_us": 0},
         {"planned_searches": 10257},
         {"p99_stopped": True},
-        {"max_lag_s": 31},
+        {"max_lag_s": 30.0},
         {"search": {"n": 10257}},
         {"search": {"over_100ms": 105, "sched_p99_us": 100001, "sched_max_us": 100001}},
         {"search": {"sched_p99_us": 100001, "sched_max_us": 100001}},
@@ -727,7 +725,7 @@ def test_paired_rejects_inconsistent_p99_evidence(tmp_path, study, change):
         paired.collect([tmp_path], study, "cohere")
 
 
-def test_paired_lag_takes_priority_at_the_p99_limit(tmp_path, study):
+def test_only_p99_stops_even_when_the_last_search_is_over_thirty_seconds(tmp_path, study):
     folder = paired_run(
         tmp_path,
         study["a"],
@@ -735,17 +733,18 @@ def test_paired_lag_takes_priority_at_the_p99_limit(tmp_path, study):
         1,
         ops_done=10000,
         aborted_at_op=10000,
-        search={"over_100ms": 104, "sched_p99_us": 100001},
+        p99_stopped=True,
+        search={"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 30_000_001},
     )
     runs, excluded = paired.collect([tmp_path], study, "cohere")
-    assert not excluded and runs[folder.name].failure == "stopped early"
+    assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
 
 
 def test_paired_rejects_older_launch_even_after_a_crash(tmp_path, study):
     folder = paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
     for name in ("LINE", "env.txt"):
         file = folder / name
-        file.write_text(file.read_text().replace(" search_p99_limit_us 100000", ""))
+        file.write_text(file.read_text().replace(" max_lag_s none", ""))
     with pytest.raises(ValueError, match="LINE"):
         paired.collect([tmp_path], study, "cohere")
 
@@ -937,14 +936,15 @@ def test_final_heat_check_without_ran_is_reported_beside_replacement(tmp_path, s
 
 def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study):
     disk = {"over_2ms_with_major_fault": 60}
-    d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000)
+    disk.update(over_100ms=104, sched_p99_us=100001, sched_max_us=100001)
+    d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000, p99_stopped=True)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [(d.name, "disk waits")]
     assert d.name in paired.schedule(study, runs)
     with (d / "env.txt").open("a") as out:
         out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
-    assert not excluded and runs[d.name].failure == "stopped early"
+    assert not excluded and runs[d.name].failure == "search p99 over 100 ms"
 
 
 def test_completed_java_run_with_unparseable_diagnostics(tmp_path):
@@ -987,14 +987,23 @@ def test_java_stats_failure_uses_launch_evidence(tmp_path):
     opts = "-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
     error = {"stats_error": "statistics unavailable"}
     folder = paired_run(
-        tmp_path, lib, "write", 1, adapter_stats_load=error, adapter_stats_end=error, ops_done=10, aborted_at_op=10
+        tmp_path,
+        lib,
+        "write",
+        1,
+        adapter_stats_load=error,
+        adapter_stats_end=error,
+        ops_done=10000,
+        aborted_at_op=10000,
+        p99_stopped=True,
+        search={"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 100001},
     )
     with pytest.raises(ValueError, match="unverified Java launch"):
         paired.collect([tmp_path], {"jvector": lib}, "cohere")
     with (folder / "env.txt").open("a") as out:
         out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
     runs, excluded = paired.collect([tmp_path], {"jvector": lib}, "cohere")
-    assert not excluded and runs[folder.name].failure == "stopped early"
+    assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
     file = folder / "result.jsonl"
     record = json.loads(file.read_text())
     record["adapter_stats_load"] = {"jvm_args": "-Xmx1g"}
