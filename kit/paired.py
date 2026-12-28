@@ -30,14 +30,22 @@ CPUS = "0-7"
 RATE = 500
 SEARCH_P99_LIMIT_US = 100_000
 SIZES = {"100k": 100_000, "1m": 1_000_000}
+MIX = {"write": "growth", "aging": "window"}
 # Operations, pool rows (including blended updates), and searches for seed 3.
 STREAMS = {
-    ("100k", "write"): (93_700, 166_765, 10_258),
-    ("100k", "aging"): (263_940, 222_239, 52_816),
-    ("1m", "write"): (939_920, 1_669_009, 103_764),
-    ("1m", "aging"): (2_639_570, 2_222_428, 528_344),
+    ("100k", "write"): (100_110, 160_153, 19_987),
+    ("100k", "aging"): (332_910, 333_127, 66_339),
+    ("1m", "write"): (999_380, 1_600_010, 198_973),
+    ("1m", "aging"): (3_333_280, 3_333_871, 666_343),
 }
-SETTLE = {"100k": 16_479, "1m": 163_873}
+# Adds, updates, and deletes including the burst.
+WRITES = {
+    ("100k", "write"): (40_083, 20_070, 19_970),
+    ("100k", "aging"): (100_005, 66_561, 100_005),
+    ("1m", "write"): (400_402, 199_608, 200_397),
+    ("1m", "aging"): (1_000_001, 666_935, 1_000_001),
+}
+SETTLE = {"100k": 23_078, "1m": 233_934}
 MEMORY = {("100k", "write"): 8, ("100k", "aging"): 8, ("1m", "write"): 20, ("1m", "aging"): 22}
 GRID = "10,16,20,24,32,40,48,64,80,96,120,160,192,240,320,384,480,640,800,1000,1500,2000"
 REPS = range(1, 4)
@@ -94,16 +102,16 @@ class Library:
         return self.flags.get("grid", GRID).replace(":", ",")
 
     def line(self, size, mix, metric, commit):
-        """Reproduce the exact timed LINE, including the kit's implicit defaults."""
+        """Reproduce the exact timed LINE for the matched study."""
         n = SIZES[size]
-        ops = STREAMS[size, mix][0] if mix == "aging" else "default"
+        ops = STREAMS[size, mix][0]
         gigabytes = MEMORY[size, mix]
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none{suffix}"
+            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
         )
 
 
@@ -173,7 +181,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         metric=metric,
         n=n,
         ops=ops,
-        mix=mix,
+        mix=MIX[mix],
         seed=3,
         rate=float(RATE),
         search_p99_limit_us=SEARCH_P99_LIMIT_US,
@@ -229,7 +237,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         k=10,
         version=2,
         seed=3,
-        mix=mix,
+        mix=MIX[mix],
         n=n,
         ops=ops,
         rows=rows,
@@ -250,7 +258,7 @@ def slow_limit(n):
     return n - (99 * (n - 1) + 50) // 100
 
 
-def outcome(row, marker):
+def outcome(row, marker, size, mix):
     """Use the full stream's search count even when only a prefix ran."""
     ops = row["ops"]
     done = count(row["ops_done"], "ops_done")
@@ -262,11 +270,19 @@ def outcome(row, marker):
     # The unpaced burst counts toward ops_done but is absent from the delete latency record.
     paced = [row[name] for name in ("search", "add", "update", "delete")]
     total = sum(count(record["n"], "operation count") for record in paced)
-    if row["mix"] == "aging":
+    burst = 0
+    if row["mix"] == "window":
         burst = count(row["aging"]["burst"]["deletes"], "burst deletes")
         require(burst == (row["n"] // 10 if done > ops // 2 else 0), "unexpected burst size")
         total += burst
     require(total == done, "inconsistent operation counts")
+    writes = (row["add"]["n"], row["update"]["n"], row["delete"]["n"] + burst)
+    expected = WRITES[size, mix]
+    if done == ops:
+        require(writes == expected, "unexpected write counts")
+        match(row, live_end=row["n"] + writes[0] - writes[2])
+    else:
+        require(all(a <= b for a, b in zip(writes, expected)), "unexpected write counts")
 
     search = row["search"]
     n = search["n"]
@@ -299,10 +315,11 @@ def figures(row, share):
     require(len(checks) == row["truth"]["checkpoints"], "missing checkpoints")
     require([c["ckpt"] for c in checks] == list(range(len(checks))), "invalid checkpoint order")
     positions = [count(c["op"], "checkpoint position") for c in checks]
-    require(
-        positions[0] == 0 and positions[-1] == row["ops"] and sorted(set(positions)) == positions,
-        "incomplete checkpoint sequence",
-    )
+    expected = [i * row["ops"] // 10 for i in range(11)]
+    if row["mix"] == "window":
+        burst_end = row["ops"] // 2 + row["n"] // 10
+        expected.extend([burst_end, burst_end + row["truth"]["settle_ops"]])
+    require(positions == sorted(expected), "unexpected checkpoint positions")
     recalls = [number(c["recall"], "recall") for c in checks]
     require(
         max(recalls) <= 1 and min(recalls) == number(row["recall_min"], "recall_min"), "invalid or inconsistent recall"
@@ -389,7 +406,7 @@ def read(folder, lib, size, mix, dataset):
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
-    failure = outcome(row, marker)
+    failure = outcome(row, marker, size, mix)
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
@@ -447,6 +464,8 @@ def collect(folders, libs, dataset):
         if label in runs:
             sys.exit(f"{label} has a counted run in two folders")
         lib, size, mix = known[label]
+        driver = attempt.build[1]
+        require(inputs.setdefault("driver", driver) == driver, f"{label}: driver changed")
         require(builds.setdefault(lib, attempt.build) == attempt.build, f"{label}: build changed")
         if attempt.truth:
             fingerprint = attempt.truth["queries"]
@@ -479,6 +498,7 @@ def report(libs, runs, excluded, dataset):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
     print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
+    print("Write-heavy (growth) and sliding window (window) each target 20% searches and 20% updates.\n")
     print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [

@@ -292,17 +292,27 @@ def check_metric(tmp_path, monkeypatch):
 set -eu
 action=$1
 shift
+mix=aging
+ops=0
+settle=-
 while (($#)); do
     case "$1" in
         --out) out=$2 ;;
         --metric) metric=$2 ;;
+        --mix) mix=$2 ;;
+        --ops) ops=$2 ;;
+        --settle-ops) settle=$2 ;;
     esac
     shift
 done
+echo "$action $mix $ops $settle" >> "$KIT_WORK/calls"
 case "$action" in
-    gen) echo "$metric" >> "$KIT_WORK/gen"; echo '{"rows":1}' > "$out"; touch "$out.tune" ;;
-    aging-pool) echo pool > "$out" ;;
-    run) echo "$metric" >> "$KIT_WORK/run.log"; echo '{}' >> "$out" ;;
+    gen) echo "$metric" >> "$KIT_WORK/gen"; echo '{"rows":1}' > "$out"; echo tune > "$out.tune" ;;
+    aging-pool) printf '\\001\\000\\000\\000\\001\\000\\000\\000\\000\\000\\000\\000' > "$out" ;;
+    run)
+        echo "$metric" >> "$KIT_WORK/run.log"
+        mix="${FAKE_MIX:-$mix}"
+        echo "{\\"mix\\":\\"$mix\\",\\"ops\\":$ops,\\"truth\\":{\\"mix\\":\\"$mix\\",\\"ops\\":$ops}}" >> "$out" ;;
 esac
 """)
     driver.chmod(0o755)
@@ -320,6 +330,7 @@ esac
     monkeypatch.setenv("KIT_POOL_SOURCE", str(tmp_path / "pool"))
     monkeypatch.setenv("KIT_QUERIES_SOURCE", str(tmp_path / "queries"))
     monkeypatch.delenv("KIT_METRIC", raising=False)
+    monkeypatch.delenv("KIT_MATCHED", raising=False)
     for metric, suffix in (("cos", ""), ("l2", "-l2")):
         if suffix:
             monkeypatch.setenv("KIT_METRIC", metric)
@@ -331,6 +342,54 @@ esac
         assert (work / f"run{suffix}").is_dir()
     assert (work / "gen").read_text().splitlines() == ["cos"] * 4 + ["l2"] * 4
     assert (work / "run.log").read_text().splitlines() == ["cos"] * 2 + ["l2"] * 2
+    calls = work / "calls"
+    assert [line.split()[1] for line in calls.read_text().splitlines()] == [
+        "write",
+        "aging",
+        "aging",
+        "write",
+        "aging",
+        "aging",
+        "write",
+        "aging",
+    ] * 2
+    calls.write_text("")
+    monkeypatch.setenv("KIT_MATCHED", "1")
+    monkeypatch.setenv("KIT_NEW_START", "0")
+    (tmp_path / "pool").write_bytes(struct.pack("<IIf", 1, 1, 0))
+    for flag in ("MEM", "CPUS", "HEAT"):
+        monkeypatch.setenv(f"KIT_ANY_{flag}", "1")
+    for label in ("truth-100k", "truth-1m", "smoke", "fake-100k-write-r1", "fake-100k-aging-r1"):
+        monkeypatch.setenv("OUT", label)
+        subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
+    assert calls.read_text().splitlines() == [
+        "gen growth 100110 -",
+        "aging-pool window 332910 23078",
+        "gen window 332910 23078",
+        "gen growth 999380 -",
+        "aging-pool window 3333280 233934",
+        "gen window 3333280 233934",
+        "gen growth 9900 -",
+        "aging-pool window 33230 2385",
+        "gen window 33230 2385",
+        "run growth 9900 -",
+        "run window 33230 -",
+        "run growth 100110 -",
+        "run window 332910 -",
+    ]
+    for mix, name in paired.MIX.items():
+        folder = kit / "results-l2" / f"fake-100k-{mix}-r1"
+        assert (folder / "LINE").read_text().endswith(f" mix {name} metric l2\n")
+    digest = hashlib.sha256(driver.read_bytes()).hexdigest()
+    assert len(list((work / f"truth-test-l2-matched-{digest}").glob("*.bin"))) == 6
+    monkeypatch.setenv("FAKE_MIX", "aging")
+    monkeypatch.setenv("OUT", "fake-100k-aging-r2")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 4
+    assert not (kit / "results-l2/fake-100k-aging-r2/RAN").exists()
+    monkeypatch.setenv("OUT", "smoke")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 3
+    monkeypatch.setenv("KIT_MATCHED", "invalid")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
     monkeypatch.setenv("KIT_METRIC", "invalid")
     assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
 
@@ -494,7 +553,7 @@ def study(tmp_path):
     return paired.settings(settings)
 
 
-def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_ms=0, **changes):
+def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", heat_ms=0, **changes):
     """Write a small fixture in the timed kit's format, with one full record or an empty failed run."""
     name = f"{lib.name}-100k-{mix}-r{rep}"
     folder = root / name
@@ -514,6 +573,10 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     }
     search.update(changes.pop("search", {}))
     count = 11 if mix == "write" else 13
+    adds, updates, deletes = paired.WRITES["100k", mix]
+    if done < ops:
+        updates = deletes = done // 5
+        adds = done - updates - deletes - search["n"]
     line = lib.line("100k", mix, metric, "local")
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
     env += "core assignments: write=p aging=p\n"
@@ -523,29 +586,33 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     if marker in ("program failed", "killed by the memory limit"):
         (folder / "env.txt").write_text(env)
         return folder
+    positions = [i * ops // 10 for i in range(11)]
+    if mix == "aging":
+        positions += [ops // 2 + 10_000, ops // 2 + 10_000 + 23_078]
     checks = [
-        {"ckpt": i, "op": i * ops // (count - 1), "recall": 0.9 if i else 0.99, "idle_p99_us": rep * 1000}
-        for i in range(count)
+        {"ckpt": i, "op": op, "recall": 0.9 if i else 0.99, "idle_p99_us": rep * 1000}
+        for i, op in enumerate(sorted(positions))
     ]
     truth = {
-        "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": mix, "n": 100000, "ops": ops,
+        "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": paired.MIX[mix], "n": 100000, "ops": ops,
         "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
         "scored_queries": 1000, "first_tune_query": 500, "tune_queries": 1000,
-        "settle_ops": None if mix == "write" else 16479, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
+        "settle_ops": None if mix == "write" else 23078, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
     }  # fmt: skip
     record = row(
-        arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=mix,
+        arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=paired.MIX[mix],
         cpus_allowed="0-7", cpus_requested="0-7",
         seed=3, rate=500.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
         checkpoints=checks, recall_min=0.9, target_met=rep != 3, truth=truth, stream_start_unix_s=100,
+        live_end=100000 + adds - deletes,
         vectors_borrowed=True, vectors_caller_must_keep_bytes_after_load=1 << 20, vectors_caller_must_keep_bytes_end=1 << 20,
         adapter_stats_load={"borrowed_bytes": 1 << 20}, adapter_stats_end={"borrowed_bytes": 1 << 20},
         search_p99_limit_us=100000, planned_searches=searches, p99_stopped=False, max_lag_s=None,
-        search=search, add={"n": done - burst - search["n"], "sched_max_us": 1000},
-        update={"n": 0, "sched_max_us": 0}, delete={"n": 0, "sched_max_us": 0},
+        search=search, add={"n": adds, "sched_max_us": 1000},
+        update={"n": updates, "sched_max_us": 0}, delete={"n": deletes - burst, "sched_max_us": 0},
     )  # fmt: skip
     if mix == "aging":
         record["aging"] = {"burst": {"deletes": burst}}
@@ -609,7 +676,7 @@ def test_paired_needs_six_completions_and_keeps_scan_separate(tmp_path, study, c
     [
         (
             "result",
-            {"search": {"over_100ms": 529, "sched_max_us": 100001, "sched_p99_us": 100001}},
+            {"search": {"over_100ms": 664, "sched_max_us": 100001, "sched_p99_us": 100001}},
             "search p99 over 100 ms",
         ),
         ("result", {"violations_deleted_returned": 1}, "deleted ID returned"),
@@ -636,10 +703,10 @@ def test_paired_failure_stops_both_workloads_for_one_size(tmp_path, study, capsy
 @pytest.mark.parametrize(
     "size,mix,limit",
     [
-        ("100k", "write", 104),
-        ("1m", "write", 1039),
-        ("100k", "aging", 529),
-        ("1m", "aging", 5284),
+        ("100k", "write", 201),
+        ("1m", "write", 1991),
+        ("100k", "aging", 664),
+        ("1m", "aging", 6664),
     ],
 )
 def test_paired_uses_the_full_stream_rank(size, mix, limit):
@@ -647,7 +714,7 @@ def test_paired_uses_the_full_stream_rank(size, mix, limit):
 
 
 def test_paired_full_trace_can_miss_the_limit_on_the_last_search(tmp_path, study):
-    search = {"sched_p99_us": 100001, "sched_max_us": 100001, "over_100ms": 104}
+    search = {"sched_p99_us": 100001, "sched_max_us": 100001, "over_100ms": 201}
     folder = paired_run(tmp_path, study["a"], "write", 1, search=search)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
@@ -668,7 +735,7 @@ def test_one_search_over_thirty_seconds_is_not_a_latency_failure(tmp_path, study
 
 
 def test_paired_accepts_the_inclusive_p99_limit(tmp_path, study):
-    search = {"sched_p99_us": 100000, "sched_max_us": 100001, "over_100ms": 103}
+    search = {"sched_p99_us": 100000, "sched_max_us": 100001, "over_100ms": 200}
     folder = paired_run(tmp_path, study["a"], "write", 1, search=search)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not excluded and not runs[folder.name].failure
@@ -680,7 +747,7 @@ def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, st
         "n": 1000,
         "sched_p99_us": 100001,
         "sched_max_us": 100001,
-        "over_100ms": 104,
+        "over_100ms": 201,
         "over_2ms_with_major_fault": waits,
     }
     folder = paired_run(
@@ -708,11 +775,13 @@ def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, st
     "change",
     [
         {"search_p99_limit_us": 0},
-        {"planned_searches": 10257},
+        {"planned_searches": 19986},
+        {"mix": "write"},
+        {"mix": "window"},
         {"p99_stopped": True},
         {"max_lag_s": 30.0},
-        {"search": {"n": 10257}},
-        {"search": {"over_100ms": 105, "sched_p99_us": 100001, "sched_max_us": 100001}},
+        {"search": {"n": 19986}},
+        {"search": {"over_100ms": 202, "sched_p99_us": 100001, "sched_max_us": 100001}},
         {"search": {"sched_p99_us": 100001, "sched_max_us": 100001}},
         {"search": {"sched_max_us": 100001}},
         {"ops_done": 1000},
@@ -734,17 +803,18 @@ def test_only_p99_stops_even_when_the_last_search_is_over_thirty_seconds(tmp_pat
         ops_done=10000,
         aborted_at_op=10000,
         p99_stopped=True,
-        search={"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 30_000_001},
+        search={"over_100ms": 201, "sched_p99_us": 100001, "sched_max_us": 30_000_001},
     )
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
 
 
-def test_paired_rejects_older_launch_even_after_a_crash(tmp_path, study):
+@pytest.mark.parametrize("field", [" max_lag_s none", " mix growth"])
+def test_paired_rejects_older_launch_even_after_a_crash(tmp_path, study, field):
     folder = paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
     for name in ("LINE", "env.txt"):
         file = folder / name
-        file.write_text(file.read_text().replace(" max_lag_s none", ""))
+        file.write_text(file.read_text().replace(field, ""))
     with pytest.raises(ValueError, match="LINE"):
         paired.collect([tmp_path], study, "cohere")
 
@@ -752,7 +822,7 @@ def test_paired_rejects_older_launch_even_after_a_crash(tmp_path, study):
 def test_paired_excludes_infrastructure_faults_and_keeps_the_same_label_due(tmp_path, study, capsys):
     bad = paired_run(tmp_path, study["a"], "write", 1, heat_ms=5001)
     assert "(5.00%)" in (bad / "env.txt").read_text()
-    disk = {"over_2ms_with_major_fault": 60}
+    disk = {"over_2ms_with_major_fault": 67}
     paired_run(tmp_path, study["a"], "aging", 1, search=disk)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs
@@ -763,7 +833,7 @@ def test_paired_excludes_infrastructure_faults_and_keeps_the_same_label_due(tmp_
 
 def test_paired_counts_the_threshold_and_memory_limit_exception(tmp_path, study):
     paired_run(tmp_path, study["a"], "write", 1, heat_ms=5000)
-    disk = {"over_2ms_with_major_fault": 60}
+    disk = {"over_2ms_with_major_fault": 67}
     d = paired_run(tmp_path, study["a"], "aging", 1, search=disk)
     with (d / "env.txt").open("a") as out:
         out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
@@ -771,13 +841,39 @@ def test_paired_counts_the_threshold_and_memory_limit_exception(tmp_path, study)
     assert len(runs) == 2 and not excluded
 
 
-@pytest.mark.parametrize("change", ["metric", "dim", "rate", "grid", "params", "queries", "build", "line", "heat"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "metric",
+        "dim",
+        "rate",
+        "grid",
+        "params",
+        "queries",
+        "build",
+        "line",
+        "heat",
+        "truth mix",
+        "counts",
+        "checkpoint",
+        "live_end",
+    ],
+)
 def test_paired_refuses_inconsistent_runs(tmp_path, study, change):
     paired_run(tmp_path, study["a"], "aging", 1)
     folder = paired_run(tmp_path, study["a"], "write", 1)
     file = folder / "result.jsonl"
     record = json.loads(file.read_text())
-    if change == "metric":
+    if change == "checkpoint":
+        record["checkpoints"][1]["op"] += 1
+    elif change == "live_end":
+        record["live_end"] -= 1
+    elif change == "truth mix":
+        record["truth"]["mix"] = "write"
+    elif change == "counts":
+        record["add"]["n"] += 1
+        record["delete"]["n"] -= 1
+    elif change == "metric":
         record["metric"] = "l2"
     elif change == "dim":
         record["truth"]["dim"] = 128
@@ -838,6 +934,15 @@ def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_p
     assert "At most four concurrent jobs" in output.err
     assert "solo and four-job controls" in output.err
     assert "Never overlap" in output.err
+
+
+def test_paired_requires_one_driver_across_libraries(tmp_path, study):
+    paired_run(tmp_path, study["a"], "write", 1)
+    folder = paired_run(tmp_path, study["scan"], "aging", 1, marker="program failed")
+    env = folder / "env.txt"
+    env.write_text(env.read_text().replace("1" * 64, "3" * 64))
+    with pytest.raises(ValueError, match="driver changed"):
+        paired.collect([tmp_path], study, "cohere")
 
 
 def test_paired_refuses_duplicate_counted_labels(tmp_path, study):
@@ -938,7 +1043,7 @@ def test_final_heat_check_without_ran_is_reported_beside_replacement(tmp_path, s
 
 def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study):
     disk = {"over_2ms_with_major_fault": 60}
-    disk.update(over_100ms=104, sched_p99_us=100001, sched_max_us=100001)
+    disk.update(over_100ms=201, sched_p99_us=100001, sched_max_us=100001)
     d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000, p99_stopped=True)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [(d.name, "disk waits")]
@@ -998,7 +1103,7 @@ def test_java_stats_failure_uses_launch_evidence(tmp_path):
         ops_done=10000,
         aborted_at_op=10000,
         p99_stopped=True,
-        search={"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 100001},
+        search={"over_100ms": 201, "sched_p99_us": 100001, "sched_max_us": 100001},
     )
     with pytest.raises(ValueError, match="unverified Java launch"):
         paired.collect([tmp_path], {"jvector": lib}, "cohere")
