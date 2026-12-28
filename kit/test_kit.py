@@ -481,7 +481,25 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     folder = root / name
     folder.mkdir()
     metric, dim = paired.DATASETS[dataset]
-    ops, rows = paired.STREAMS["100k", mix]
+    ops, rows, searches = paired.STREAMS["100k", mix]
+    done = changes.get("ops_done", ops)
+    burst = 10_000 if mix == "aging" and done > ops // 2 else 0
+    n = min(searches, done // 5) if done < ops else searches
+    search = {
+        "n": n,
+        "p99_us": rep * 2000,
+        "sched_p99_us": rep * 4000,
+        "sched_max_us": rep * 5000,
+        "over_100ms": 0,
+        "over_2ms_with_major_fault": 0,
+    }
+    search.update(changes.pop("search", {}))
+    lag = changes.get("aborted_at_op") and not changes.get("p99_stopped")
+    if lag:
+        search["sched_max_us"] = 30_000_001
+        search["over_100ms"] = max(1, search["over_100ms"])
+        if search["n"] < 51:
+            search["sched_p99_us"] = 30_000_001
     count = 11 if mix == "write" else 13
     line = lib.line("100k", mix, metric, "local")
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
@@ -500,7 +518,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
         "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": mix, "n": 100000, "ops": ops,
         "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
         "scored_queries": 1000, "first_tune_query": 500, "tune_queries": 1000,
-        "settle_ops": None if mix == "write" else 18000, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
+        "settle_ops": None if mix == "write" else 16479, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
     }  # fmt: skip
     record = row(
         arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=mix,
@@ -512,8 +530,12 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
         checkpoints=checks, recall_min=0.9, target_met=rep != 3, truth=truth, stream_start_unix_s=100,
         vectors_borrowed=True, vectors_caller_must_keep_bytes_after_load=1 << 20, vectors_caller_must_keep_bytes_end=1 << 20,
         adapter_stats_load={"borrowed_bytes": 1 << 20}, adapter_stats_end={"borrowed_bytes": 1 << 20},
-        search={"n": 1000, "p99_us": rep * 2000, "sched_p99_us": rep * 4000, "over_2ms_with_major_fault": 0},
+        search_p99_limit_us=100000, planned_searches=searches, p99_stopped=False, max_lag_s=30.0,
+        search=search, add={"n": done - burst - search["n"], "sched_max_us": 1000},
+        update={"n": 0, "sched_max_us": 0}, delete={"n": 0, "sched_max_us": 0},
     )  # fmt: skip
+    if mix == "aging":
+        record["aging"] = {"burst": {"deletes": burst}}
     record["mem"]["library_end_trimmed"] = {"total_kib": 50 * 1024}
     (folder / "result.jsonl").write_text(json.dumps(record | changes) + "\n")
     (folder / "heat.tsv").write_text(f"100\t0\n200\t{heat_ms}\n")
@@ -594,10 +616,104 @@ def test_paired_failure_stops_both_workloads_for_one_size(tmp_path, study, capsy
     assert "Initial p99" not in text
 
 
+@pytest.mark.parametrize(
+    "size,mix,limit",
+    [
+        ("100k", "write", 104),
+        ("1m", "write", 1039),
+        ("100k", "aging", 529),
+        ("1m", "aging", 5284),
+    ],
+)
+def test_paired_uses_the_full_stream_rank(size, mix, limit):
+    assert paired.slow_limit(paired.STREAMS[size, mix][2]) == limit
+
+
+def test_paired_accepts_the_inclusive_p99_limit(tmp_path, study):
+    search = {"sched_p99_us": 100000, "sched_max_us": 100001, "over_100ms": 103}
+    folder = paired_run(tmp_path, study["a"], "write", 1, search=search)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and not runs[folder.name].failure
+
+
+@pytest.mark.parametrize("heat_ms,waits,reason", [(0, 0, ""), (5001, 0, "heat above 5%"), (0, 2, "disk waits")])
+def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, study, heat_ms, waits, reason):
+    search = {
+        "n": 1000,
+        "sched_p99_us": 100001,
+        "sched_max_us": 100001,
+        "over_100ms": 104,
+        "over_2ms_with_major_fault": waits,
+    }
+    folder = paired_run(
+        tmp_path,
+        study["a"],
+        "write",
+        1,
+        heat_ms=heat_ms,
+        search=search,
+        ops_done=10000,
+        aborted_at_op=10000,
+        p99_stopped=True,
+    )
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    due = [label for label in paired.schedule(study, runs) if label.startswith("a-100k-")]
+    if reason:
+        assert excluded == [(folder.name, reason)]
+        assert due == [folder.name, "a-100k-aging-r1"]
+    else:
+        assert not excluded and not due
+        assert runs[folder.name].failure == "search p99 over 100 ms"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"search_p99_limit_us": 0},
+        {"planned_searches": 10257},
+        {"p99_stopped": True},
+        {"max_lag_s": 31},
+        {"search": {"n": 10257}},
+        {"search": {"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 100001}},
+        {"search": {"sched_p99_us": 100001, "sched_max_us": 100001}},
+        {"search": {"sched_max_us": 100001}},
+        {"ops_done": 1000},
+        {"aborted_at_op": 1000},
+    ],
+)
+def test_paired_rejects_inconsistent_p99_evidence(tmp_path, study, change):
+    paired_run(tmp_path, study["a"], "write", 1, **change)
+    with pytest.raises(ValueError, match="a-100k-write-r1"):
+        paired.collect([tmp_path], study, "cohere")
+
+
+def test_paired_lag_takes_priority_at_the_p99_limit(tmp_path, study):
+    folder = paired_run(
+        tmp_path,
+        study["a"],
+        "write",
+        1,
+        ops_done=10000,
+        aborted_at_op=10000,
+        search={"over_100ms": 104, "sched_p99_us": 100001},
+    )
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and runs[folder.name].failure == "stopped early"
+
+
+def test_paired_rejects_older_launch_even_after_a_crash(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
+    for name in ("LINE", "env.txt"):
+        file = folder / name
+        file.write_text(file.read_text().replace(" search_p99_limit_us 100000", ""))
+    with pytest.raises(ValueError, match="LINE"):
+        paired.collect([tmp_path], study, "cohere")
+
+
 def test_paired_excludes_infrastructure_faults_and_keeps_the_same_label_due(tmp_path, study, capsys):
     bad = paired_run(tmp_path, study["a"], "write", 1, heat_ms=5001)
     assert "(5.00%)" in (bad / "env.txt").read_text()
-    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    disk = {"over_2ms_with_major_fault": 60}
     paired_run(tmp_path, study["a"], "aging", 1, search=disk)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs
@@ -608,7 +724,7 @@ def test_paired_excludes_infrastructure_faults_and_keeps_the_same_label_due(tmp_
 
 def test_paired_counts_the_threshold_and_memory_limit_exception(tmp_path, study):
     paired_run(tmp_path, study["a"], "write", 1, heat_ms=5000)
-    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    disk = {"over_2ms_with_major_fault": 60}
     d = paired_run(tmp_path, study["a"], "aging", 1, search=disk)
     with (d / "env.txt").open("a") as out:
         out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
@@ -780,7 +896,7 @@ def test_final_heat_check_without_ran_is_reported_beside_replacement(tmp_path, s
 
 
 def test_disk_interference_is_checked_before_counting_early_stop(tmp_path, study):
-    disk = {"n": 1000, "p99_us": 10, "sched_p99_us": 50, "over_2ms_with_major_fault": 2}
+    disk = {"over_2ms_with_major_fault": 60}
     d = paired_run(tmp_path, study["a"], "write", 1, search=disk, aborted_at_op=90000, ops_done=90000)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [(d.name, "disk waits")]

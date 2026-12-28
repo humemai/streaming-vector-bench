@@ -146,6 +146,12 @@ timed() { # line library mix n ops pool truth span : a counted run
                 refuse "unset _JAVA_OPTIONS, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS before timing Java" 4 ;;
     esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
+    [[ "$SEARCH_P99_LIMIT_US" =~ ^(0|[1-9][0-9]*)$ ]] || refuse "config.env: bad SEARCH_P99_LIMIT_US" 2
+    if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+        from+=(--search-p99-limit-us "$SEARCH_P99_LIMIT_US")
+        line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US"
+    fi
+    if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
@@ -305,7 +311,6 @@ case "$OUT" in
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
         line="$l $(params_of "$l") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
-        if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

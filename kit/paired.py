@@ -27,15 +27,17 @@ import summary
 DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
 CPUS = "0-7"
 RATE = 500
+SEARCH_P99_LIMIT_US = 100_000
+MAX_LAG_S = 30
 SIZES = {"100k": 100_000, "1m": 1_000_000}
-# Operation count and pool rows for seed 3, including the sliding window's blended updates.
+# Operations, pool rows (including blended updates), and searches for seed 3.
 STREAMS = {
-    ("100k", "write"): (93_700, 166_765),
-    ("100k", "aging"): (810_000, 474_892),
-    ("1m", "write"): (939_920, 1_669_009),
-    ("1m", "aging"): (1_500_000, 1_694_933),
+    ("100k", "write"): (93_700, 166_765, 10_258),
+    ("100k", "aging"): (263_940, 222_239, 52_816),
+    ("1m", "write"): (939_920, 1_669_009, 103_764),
+    ("1m", "aging"): (2_639_570, 2_222_428, 528_344),
 }
-SETTLE = {"100k": 18_000, "1m": 65_000}
+SETTLE = {"100k": 16_479, "1m": 163_873}
 MEMORY = {("100k", "write"): 8, ("100k", "aging"): 8, ("1m", "write"): 20, ("1m", "aging"): 22}
 GRID = "10,16,20,24,32,40,48,64,80,96,120,160,192,240,320,384,480,640,800,1000,1500,2000"
 REPS = range(1, 4)
@@ -101,7 +103,7 @@ class Library:
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000{suffix}"
+            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US}{suffix}"
         )
 
 
@@ -160,7 +162,7 @@ def build(folder, lib, size, mix, metric, env):
 def identity(row, label, lib, size, mix, dataset, verified_launch):
     metric, dim = DATASETS[dataset]
     n = SIZES[size]
-    ops, rows = STREAMS[size, mix]
+    ops, rows, searches = STREAMS[size, mix]
     match(
         row,
         arm=label,
@@ -174,11 +176,14 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         mix=mix,
         seed=3,
         rate=float(RATE),
+        search_p99_limit_us=SEARCH_P99_LIMIT_US,
+        planned_searches=searches,
         threads=2,
         target=0.97,
         tune_queries=1000,
         tune_truth_from_file=True,
     )
+    require(number(row["max_lag_s"], "max_lag_s") == MAX_LAG_S, "unexpected max_lag_s")
     adapter = {"qdrant": "qdrant-edge", "rabitq": "rabitqlib"}.get(lib.adapter, lib.adapter)
     if lib.adapter == "svs" and lib.flags.get("so") == "libbk_svs_plain.so":
         adapter = "svs-plain"
@@ -240,16 +245,53 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         require(re.fullmatch("[0-9a-f]{16}", truth[field]), f"invalid {field} fingerprint")
 
 
+def slow_limit(n):
+    """First count above 100 ms that reaches the driver's rounded p99 rank."""
+    return n - (99 * (n - 1) + 50) // 100
+
+
 def outcome(row, marker):
-    """A low recall or a missed target remains a measurement, even when it varies between runs."""
+    """Use the full stream's search count even when only a prefix ran."""
     ops = row["ops"]
     done = count(row["ops_done"], "ops_done")
     aborted = count(row["aborted_at_op"], "aborted_at_op")
     deleted = count(row["violations_deleted_returned"], "violations_deleted_returned")
-    require(done <= ops and aborted in (0, done), "inconsistent operation counts")
+    require(0 < done <= ops and aborted in (0, done), "inconsistent operation counts")
     require(marker != FAILURES[2] or deleted, "deleted-row marker disagrees with result")
+
+    # The unpaced burst counts toward ops_done but is absent from the delete latency record.
+    paced = [row[name] for name in ("search", "add", "update", "delete")]
+    total = sum(count(record["n"], "operation count") for record in paced)
+    if row["mix"] == "aging":
+        burst = count(row["aging"]["burst"]["deletes"], "burst deletes")
+        require(burst == (row["n"] // 10 if done > ops // 2 else 0), "unexpected burst size")
+        total += burst
+    require(total == done, "inconsistent operation counts")
+
+    search = row["search"]
+    n = search["n"]
+    planned = row["planned_searches"]
+    slow = count(search["over_100ms"], "searches over 100 ms")
+    waits = count(search["over_2ms_with_major_fault"], "disk waits")
+    require(n <= planned and planned - n <= ops - done and slow <= n and waits <= n, "invalid search counts")
+    p99 = count(search["sched_p99_us"], "scheduled p99")
+    maxima = [count(record["sched_max_us"], "scheduled maximum") for record in paced]
+    require(p99 <= maxima[0] and (maxima[0] > SEARCH_P99_LIMIT_US) == bool(slow), "inconsistent search maximum")
+    require((p99 > SEARCH_P99_LIMIT_US) == (slow >= slow_limit(n)), "inconsistent scheduled p99")
+
+    # The driver checks lag first, including on the search that exhausts the p99 budget.
+    lag = max(maxima) > MAX_LAG_S * 1_000_000
+    limit = slow_limit(planned)
+    require(slow <= limit, "too many searches over 100 ms")
+    p99_stopped = slow == limit and not lag
+    match(row, p99_stopped=p99_stopped)
+    stopped = lag or p99_stopped
+    require(aborted == (done if stopped else 0) and (stopped or done == ops), "inconsistent stop")
+
     failures = []
-    if aborted or done < ops:
+    if p99_stopped:
+        failures.append("search p99 over 100 ms")
+    elif lag:
         failures.append("stopped early")
     if deleted:
         failures.append("deleted ID returned")
@@ -270,11 +312,9 @@ def figures(row, share):
         max(recalls) <= 1 and min(recalls) == number(row["recall_min"], "recall_min"), "invalid or inconsistent recall"
     )
     search = row["search"]
-    n = count(search["n"], "search count")
-    require(n > 0 and count(search["over_2ms_with_major_fault"], "disk waits") <= n, "invalid search counts")
     require(type(row["target_met"]) is bool, "invalid target flag")
     call = number(search["p99_us"], "call p99")
-    scheduled = number(search["sched_p99_us"], "scheduled p99")
+    scheduled = search["sched_p99_us"]
     require(call <= scheduled, "scheduled p99 below call p99")
     for phase in summary.PHASES:
         count(row["mem"][f"library_peak_{phase}"]["total_kib"], "peak memory")
@@ -443,6 +483,7 @@ def report(libs, runs, excluded, dataset):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
     print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
+    print("Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [
         "Library",
