@@ -200,6 +200,16 @@ timed() { # line library mix n ops pool truth span : a counted run
     if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$l: the disk failed: not counted, run it again" 4; fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$l: no result row (exit $rc)"; fi
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$l: a deleted row came back"; }
+    if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+        uv run --no-project python -I -B -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    record = json.load(f)
+limit = record.get("search_p99_limit_us")
+if type(limit) is not int or limit != int(sys.argv[2]) or type(record.get("p99_stopped")) is not bool:
+    sys.exit("driver did not confirm the search p99 limit")
+' "$R/result.jsonl" "$SEARCH_P99_LIMIT_US" || refuse "$l: check the driver version and the search p99 limit" 4
+    fi
     [ "$left" = 0 ] || fail "$l: rows left memory during the run: not counted, start keep-<size> and run it again" 4
     if [ -z "${KIT_ANY_HEAT:-}" ]; then
         local hot=0 said_heat; said_heat="$(uv run --no-project python -I -B "$HERE/heat.py" "$R/heat.tsv" "$R/result.jsonl")" || hot=$?
