@@ -283,13 +283,14 @@ def outcome(row, marker):
     lag = max(maxima) > MAX_LAG_S * 1_000_000
     limit = slow_limit(planned)
     require(slow <= limit, "too many searches over 100 ms")
-    p99_stopped = slow == limit and not lag
+    missed = slow == limit and not lag
+    p99_stopped = missed and done < ops
     match(row, p99_stopped=p99_stopped)
     stopped = lag or p99_stopped
     require(aborted == (done if stopped else 0) and (stopped or done == ops), "inconsistent stop")
 
     failures = []
-    if p99_stopped:
+    if missed:
         failures.append("search p99 over 100 ms")
     elif lag:
         failures.append("stopped early")

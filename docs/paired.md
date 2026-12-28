@@ -6,12 +6,31 @@ The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases
 
 ## What counts
 
-- Each library gets three fresh runs of [each workload](method.md#the-two-tests). Only a library that finishes all six gets numbers for that dataset and size. Show the median and minimum to maximum of each set of three. Three observations give a middle value and show the observed variation. The range is not a confidence interval. A wide spread never triggers a fourth or fifth run.
+- Each library gets three fresh runs of [each workload](method.md#the-two-tests). Only a library that finishes all six with scheduled search p99 at most 100 ms in each run gets numbers for that dataset and size. Show the median and minimum to maximum of each set of three. Three observations give a middle value and show the observed variation. The range is not a confidence interval. A wide spread never triggers a fourth or fifth run.
 - Stop scheduling that library at that size on that dataset after the first counted early stop, crash, memory-limit failure, or returned deleted ID. Keep the failed attempt visible and mark unrun labels as skipped. A failure at 1M leaves 100K and the other dataset unaffected. Apply the same rule to the separately listed FAISS scan over 8-bit codes.
 - Replace only attempts invalidated by the [machine rules](method.md#when-a-run-does-not-count). Save the reason and the evidence before retrying the same label. The 5% threshold is for thermal throttling during measured time. Check row residency (at least 99.5%) and searches over 2 ms with a major page fault (more than one in 1,000). Check this before counting an early stop. A slow stream interrupted by disk interference is invalid. The disk rule never excuses a crash, a run that hit its own memory ceiling, or a returned deleted ID. Host averages alone cannot establish interference.
 - [Calibrate search effort](method.md#the-search-effort) after each build on the 1,000 tuning queries. The 0.97 recall@10 target guides effort selection. A subsequent drop in recall stays in the results. Score on 1,000 separate queries against exact neighbors of the current live rows. The scan reference does not supply the exact answers.
 
-## Why 500 operations per second and 30 seconds
+## Workload length
+
+The write-heavy stream ends at the first multiple of ten operations where obsolete versions would reach 25% in an index without cleanup. Divide updates plus deletes by initial rows plus adds plus updates. Every adapter sees the same sequence even if it immediately reuses storage. The [driver audit](https://github.com/humemai/streaming-vector-bench/commit/d676a0c057c81c4d1ffa4ee214a9f38ea9e8a969) found that the earlier workload ended at 18.7%, missing a 20% rebuild trigger. Individual segments can reach a cleanup threshold at different times.
+
+For the sliding window, run until all original IDs have expired and the live count is back at its starting value, rounded to the first qualifying multiple of ten for the checkpoint schedule. This allows three extra replacements at 100K and eight at 1M. [IP-DiskANN](https://arxiv.org/abs/2502.13826) also measures a full window replacement. This study adds updates and a burst of deletes. After the burst, score the first operation that restores the initial live count. The field `settle_ops` counts operations from the end of the burst to that refill.
+
+| Size | Workload | Operations | Searches | First disqualifying slow search | Refill after burst (ops) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100K | Write-heavy | 93,700 | 10,258 | 104 | N/A |
+| 100K | Sliding window | 263,940 | 52,816 | 529 | 16,479 |
+| 1M | Write-heavy | 939,920 | 103,764 | 1,039 | N/A |
+| 1M | Sliding window | 2,639,570 | 528,344 | 5,284 | 163,873 |
+
+These counts come from seed 3. Regenerate the window pools and exact answers for both datasets. Exclude every pilot, including the earlier 500 operations/s runs. No pilot failure disqualifies a library.
+
+## Rate and latency limits
+
+[AIMultiple](https://aimultiple.com/open-source-vector-databases) compares throughput under a 100 ms p99 budget. Here each valid run must have **search p99 at most 100 ms** measured from scheduled arrival through completion. A search at exactly 100 ms still qualifies. Only stream searches count. A slow write can delay later searches.
+
+For a trace with N planned searches, the scorer uses the zero-based rank `round(0.99 × (N − 1))`, with ties rounded up. Subtract that rank from N to get the first disqualifying count above 100 ms. The driver stops as soon as that count is reached. Checking the p99 of a prefix would incorrectly stop a run that could recover. The driver records `planned_searches`, `search_p99_limit_us`, `p99_stopped`, and `max_lag_s`. A separate emergency limit takes precedence if both trigger on the same operation.
 
 Each run schedules **500 mixed operations per second** across searches, adds, updates, and deletes. The [Zilliz VectorDBBench streaming leaderboard](https://zilliz.com/vdbbench-leaderboard) inspired the choice of 500. Its Cohere-10M test inserts 500 rows per second while searches run separately. Here a single ordered stream schedules one operation every 2 ms, even when the previous call takes longer. A slow write can delay the searches behind it. This rate tests whether a library keeps up with this particular mix.
 
@@ -19,7 +38,7 @@ The driver stops after a paced operation finishes **more than 30 seconds after i
 
 The 30-second cutoff is a study choice. [TopK Bench](https://www.topk.io/blog/20251201-topk-bench) describes its 60-second query warmup timeout as twice the measurement timeout, implying a 30-second query timeout. Our cutoff includes time spent waiting behind earlier calls. [PostgreSQL pgbench](https://www.postgresql.org/docs/current/pgbench.html) also measures from the scheduled start at a fixed rate. With a configurable latency limit it can skip overdue transactions. Our stream requires every write in order.
 
-In the [182 published library runs](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) at 300 operations per second, excluding the scan, the same 12 libraries at 100K and eight at 1M finished both tests in every repeat under cutoffs of 15, 20, and 30 seconds. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every completed run. Keep a library at a size only if every run of both tests finished and stayed within the cutoff. Repeat this check on the new 500 operations per second runs. A stopped stream cannot show whether it would have recovered with more time.
+In the [182 published library runs](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) at 300 operations per second, excluding the scan, the same 12 libraries at 100K and eight at 1M finished both tests in every repeat under cutoffs of 15, 20, and 30 seconds. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every completed run. Keep a library at a size only if every run of both tests finished and stayed within the cutoff. Report this sensitivity among completed runs separately from the search p99 rule. A stopped stream cannot show whether it would have recovered with more time.
 
 ## Settings and resources
 
@@ -40,6 +59,18 @@ Adjust admission using measured contention and available RAM. Before each launch
 
 Use one scheduler for all kit copies. Record the admission limits, measurements, and actual start and end times, including failed and invalid attempts. For this study these shared limits replace the core-count rule in the release method and the advice printed by `order`. The launcher checks each job's quota and core type. The reporter checks the core assignments, CPU mask, quota, and memory limit for each counted attempt. Neither sees all concurrent jobs. Verify overlap from the scheduler log.
 
+### Validate parallel runs
+
+Before scoring, compare identical controls alone and with neighbors at each size under [the sharing study](https://github.com/humemai/streaming-vector-bench/issues/916). Keep the binary, settings, seed, data, and resource limits fixed. Record the jobs that actually overlap during measurement. A queue of twelve jobs does not establish twelve-way overlap. Repeat the same control three times in each condition. Keep all control results separate from the comparison.
+
+Compare the ranges of search p99 including waits. Reduce concurrency and repeat the controls if all three shared values exceed the highest isolated value, or a control that qualifies in every isolated run fails under sharing. Treat a reversed outcome or a mixed solo verdict as inconclusive and investigate before using that level. Overlapping ranges alone cannot prove equivalence. Publish the control measurements and any unresolved differences. Do not select thresholds after inspecting which libraries qualify.
+
+Collect host memory traffic in GiB/s and disk traffic in MiB/s alongside per-job CPU scheduling waits, I/O pressure, major faults, and heat. Record sampling intervals and missing readings. Disk writes during index saving can be unrelated to search latency. Use traffic to diagnose contention and adjust admission. A host-wide peak alone cannot show that a particular run was slowed. If a control reveals interference, quarantine the affected group and repeat it at lower concurrency, including successes. Keep the original logs and the decision. Never rerun only a slow library on that evidence.
+
+The disk check uses search call duration. A 2 ms call occupies one arrival interval at 500 operations/s. A major fault indicates that storage may have contributed. The 0.1% rule is one tenth of the 1% tail and predates this study. Neither threshold measures the capacity of the disk.
+
+For a new host, save the CPU model and mask, quota period, RAM and channel configuration, storage devices and filesystems, kernel, compiler, driver and adapter hashes, power settings, and monitoring versions with the control results. Start with a solo baseline and measure actual overlap again after a hardware or configuration change. EX63's limits apply only to this study. Record the workload, the solo and shared measurements, and the concurrency decision together. If the CPU layout changes, update the paired reporter's CPU check for the new host and keep those results separate.
+
 ### Threads and memory
 
 A run has one ordered stream. It calls the next operation after its predecessor returns and its scheduled arrival has passed. A slow write can therefore make later searches wait. Independent runs share the host. A free slot can take either workload without waiting for the other slots, subject to the limits above.
@@ -54,14 +85,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) for all six copies. The study built this driver with Rust 1.101.0. Install that toolchain with rustup. If your clone lacks the source commit, fetch it with `git fetch origin refs/pull/908/head`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 63f6a5e72f7ba66edd206e9809b3508625530b24`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive e36b2fee0974f78d297cd7dff72723a460eaec65 driver | tar -xf - -C paired-driver
+git archive 63f6a5e72f7ba66edd206e9809b3508625530b24 driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
@@ -85,7 +116,10 @@ do
     dir="paired/$dataset/$rev/kit"
     mkdir -p "$dir"
     cp kit/{*.py,config.env,run_ab.sh,sums.sh} "$dir/"
-    sed -i -e "s/^COMMIT=.*/COMMIT=$commit/" -e 's/^RATE=.*/RATE=500/' "$dir/config.env"
+    sed -i -e "s/^COMMIT=.*/COMMIT=$commit/" -e 's/^RATE=.*/RATE=500/' \
+      -e 's/^SEARCH_P99_LIMIT_US=.*/SEARCH_P99_LIMIT_US=100000/' \
+      -e 's/^AGING_OPS_100k=.*/AGING_OPS_100k=263940/' -e 's/^SETTLE_100k=.*/SETTLE_100k=16479/' \
+      -e 's/^AGING_OPS_1m=.*/AGING_OPS_1m=2639570/' -e 's/^SETTLE_1m=.*/SETTLE_1m=163873/' "$dir/config.env"
     grep -qx 'RATE=500' "$dir/config.env"
     if [[ "$rev" != 0702dc71 ]]; then
       sed 's/streaming-bench/churn-bench/g' kit/run_ab.sh > "$dir/run_ab.sh.new"
@@ -110,7 +144,7 @@ done
 
 Unset `KIT_SRC`, `KIT_SETTINGS`, and all `KIT_ANY_*` overrides. Set `KIT_REPO="$PWD"`, `KIT_JDK` and `BK_JDK` to the JDK 25 directory, and export the JVM options above for 100K. For each copy set `KIT_DATA` to the corresponding vector directory, `KIT_METRIC` to `cos` or `l2`, and `KIT_WORK` to a fresh directory on disk specific to that dataset and revision. Export these variables and keep them the same for every step with that copy.
 
-Set the following environment before the build, smoke checks, and timing. Each copy above pins `RATE=500` in its checksummed configuration for both timed workloads at both sizes. The standalone kit defaults to 300 and the smoke check has its own rate. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
+Set the following environment before the build, smoke checks, and timing. Each copy above pins `RATE=500`, `SEARCH_P99_LIMIT_US=100000`, both window lengths, and the refill positions in its checksummed configuration for both timed workloads at both sizes. The standalone kit defaults to 300 and the smoke check has its own rate. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
 
 ```bash
 export KIT_CORE_write=p KIT_CORE_aging=p

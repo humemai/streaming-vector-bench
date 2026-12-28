@@ -629,6 +629,14 @@ def test_paired_uses_the_full_stream_rank(size, mix, limit):
     assert paired.slow_limit(paired.STREAMS[size, mix][2]) == limit
 
 
+def test_paired_full_trace_can_miss_the_limit_on_the_last_search(tmp_path, study):
+    search = {"sched_p99_us": 100001, "sched_max_us": 100001, "over_100ms": 104}
+    folder = paired_run(tmp_path, study["a"], "write", 1, search=search)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
+    assert summary.events(row(aborted_at_op=10, p99_stopped=True)) == ["search p99 limit exceeded, stopped early"]
+
+
 def test_paired_accepts_the_inclusive_p99_limit(tmp_path, study):
     search = {"sched_p99_us": 100000, "sched_max_us": 100001, "over_100ms": 103}
     folder = paired_run(tmp_path, study["a"], "write", 1, search=search)
@@ -674,7 +682,7 @@ def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, st
         {"p99_stopped": True},
         {"max_lag_s": 31},
         {"search": {"n": 10257}},
-        {"search": {"over_100ms": 104, "sched_p99_us": 100001, "sched_max_us": 100001}},
+        {"search": {"over_100ms": 105, "sched_p99_us": 100001, "sched_max_us": 100001}},
         {"search": {"sched_p99_us": 100001, "sched_max_us": 100001}},
         {"search": {"sched_max_us": 100001}},
         {"ops_done": 1000},

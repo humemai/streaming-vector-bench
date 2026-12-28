@@ -101,7 +101,9 @@ def events(r):
     """What happened in a run besides its figures."""
     out = []
     if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
-        out.append("could not keep up, stopped early")
+        out.append(
+            "search p99 limit exceeded, stopped early" if r.get("p99_stopped") else "could not keep up, stopped early"
+        )
     if r["violations_deleted_returned"]:
         out.append(FINISHED[0])
     if r["target_met"] is False:
