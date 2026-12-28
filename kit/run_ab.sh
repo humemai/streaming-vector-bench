@@ -138,6 +138,10 @@ watch_load() { # one line a minute: seconds, cores busy with other work, loadavg
     while :; do sleep 60 & nap=$!; wait "$nap"; b="$(snap)"; echo -e "$((${b%%.*} - start))\t$(other_cores "$a" "$b")\t$(cut -d' ' -f1-3 /proc/loadavg)"; a="$b"; done
 }
 
+p99_driver_matches() {
+    [[ "$P99_DRIVER_SHA256" =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum < "$D" | cut -d" " -f1)" = "$P99_DRIVER_SHA256" ]
+}
+
 timed() { # line library mix n ops pool truth span : a counted run
     local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
     case "${ADAPTER[$l]}" in
@@ -148,6 +152,7 @@ timed() { # line library mix n ops pool truth span : a counted run
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
     [[ "$SEARCH_P99_LIMIT_US" =~ ^(0|[1-9][0-9]*)$ ]] || refuse "config.env: bad SEARCH_P99_LIMIT_US" 2
     if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+        p99_driver_matches || refuse "pin the p99 driver in config.env and use that exact binary" 4
         from+=(--search-p99-limit-us "$SEARCH_P99_LIMIT_US")
         line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US"
     fi

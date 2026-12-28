@@ -98,11 +98,12 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
 rustc -Vv > driver-compiler.txt
 CARGO_TARGET_DIR="$PWD/target" cargo build --manifest-path driver/Cargo.toml --release --locked
-sha256sum "$PAIRED_DRIVER"
+sha256sum < "$PAIRED_DRIVER" | cut -d" " -f1 > driver.sha256
+cat driver.sha256
 )
 ```
 
-Prepare six copies of the current kit in a fresh directory. Each uses the adapters of the [corresponding release build](method.md#prepare-the-three-builds). The run log names the adapter revision. Check the driver digest separately. Use `paired-driver/driver-compiler.txt` for the common driver. The Rust version in each kit’s `machine.json` describes its adapter checkout. The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
+Prepare six copies of the current kit in a fresh directory. Each uses the adapters of the [corresponding release build](method.md#prepare-the-three-builds). The run log names the adapter revision. Pin the newly built driver's SHA256 in every copy. The kit checks it before a timed run with a p99 limit, including runs that crash before writing any results. Use `paired-driver/driver-compiler.txt` for the common driver. The Rust version in each kit’s `machine.json` describes its adapter checkout. The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
 
 ```bash
 (
@@ -117,7 +118,7 @@ do
     mkdir -p "$dir"
     cp kit/{*.py,config.env,run_ab.sh,sums.sh} "$dir/"
     sed -i -e "s/^COMMIT=.*/COMMIT=$commit/" -e 's/^RATE=.*/RATE=500/' \
-      -e 's/^SEARCH_P99_LIMIT_US=.*/SEARCH_P99_LIMIT_US=100000/' \
+      -e 's/^SEARCH_P99_LIMIT_US=.*/SEARCH_P99_LIMIT_US=100000/' -e "s/^P99_DRIVER_SHA256=.*/P99_DRIVER_SHA256=$(cat paired-driver/driver.sha256)/" \
       -e 's/^AGING_OPS_100k=.*/AGING_OPS_100k=263940/' -e 's/^SETTLE_100k=.*/SETTLE_100k=16479/' \
       -e 's/^AGING_OPS_1m=.*/AGING_OPS_1m=2639570/' -e 's/^SETTLE_1m=.*/SETTLE_1m=163873/' "$dir/config.env"
     grep -qx 'RATE=500' "$dir/config.env"

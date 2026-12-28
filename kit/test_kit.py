@@ -401,6 +401,25 @@ def test_a_run_whose_searches_waited_for_the_disk_is_due_again(tmp_path):
     assert d.name in summary.counted([tmp_path])
 
 
+def test_p99_requires_the_pinned_driver_before_launch(tmp_path):
+    text = (HERE / "run_ab.sh").read_text()
+    start = text.index("p99_driver_matches() {")
+    function = text[start : text.index("\n}\n", start) + 3]
+    driver = tmp_path / "driver"
+    driver.write_bytes(b"paired build")
+    digest = hashlib.sha256(driver.read_bytes()).hexdigest()
+    script = "D=$1; P99_DRIVER_SHA256=$2\n" + function + "p99_driver_matches"
+    subprocess.run(["bash", "-n", "-c", script], check=True)
+
+    def matches(pin):
+        return subprocess.run(["bash", "-c", script, "test", driver, pin]).returncode == 0
+
+    assert not matches("")
+    assert matches(digest)
+    driver.write_bytes(b"legacy build")
+    assert not matches(digest)
+
+
 def test_a_library_passes_only_with_the_very_file_that_was_checked(tmp_path):
     text = (HERE / "run_ab.sh").read_text()
     start = text.index("passed() {")
