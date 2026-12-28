@@ -169,8 +169,6 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
                         &out,
                         "--effort-grid",
                         "10",
-                        "--search-p99-limit-us",
-                        "100000",
                     ],
                     extra,
                 ]
@@ -194,10 +192,17 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         let planned = searches.len();
         let allowed = planned - 1 - pct_index(planned, 0.99);
 
-        let r = run(&["--rate", "0", "--params", r#"{"search_us":105000}"#]);
+        let r = run(&[
+            "--search-p99-limit-us",
+            "100000",
+            "--rate",
+            "0",
+            "--params",
+            r#"{"search_us":105000}"#,
+        ]);
         assert_eq!(r["search_p99_limit_us"], 100_000);
         assert_eq!(r["planned_searches"], planned);
-        assert_eq!(r["max_lag_s"], 30.0);
+        assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
         assert_eq!(r["p99_stopped"], true);
         assert_eq!(r["aborted_at_op"], searches[allowed]);
         assert_eq!(r["ops_done"], r["aborted_at_op"]);
@@ -212,12 +217,13 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         let r = run(&["--rate", "1000", "--max-lag-s", "0"]);
         assert_eq!(r["ops_done"], 1);
         assert_eq!(r["aborted_at_op"], 1);
-        assert_eq!(r["p99_stopped"], false);
-        assert_eq!(r["max_lag_s"], 0.0);
+        assert!(r.get("p99_stopped").is_none());
+        assert!(r.get("max_lag_s").is_none());
         assert_eq!(r["search"]["n"], usize::from(searches[0] == 1));
         assert_eq!(r["meets_limits"], false);
 
-        let r = run(&["--rate", "0"]);
+        let r = run(&["--search-p99-limit-us", "100000", "--rate", "0"]);
+        assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
         assert_eq!(r["p99_stopped"], false);
         assert_eq!(r["aborted_at_op"], 0);
         assert_eq!(r["ops_done"], spec.ops);

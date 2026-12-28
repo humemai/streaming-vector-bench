@@ -590,7 +590,14 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let aging = mix == "aging";
     // the write stream runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
-    let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
+    let max_lag_s: Option<f64> = if a.get("search-p99-limit-us").is_some() {
+        if a.get("max-lag-s").is_some() {
+            return Err("--max-lag-s and --search-p99-limit-us are mutually exclusive".into());
+        }
+        None
+    } else {
+        Some(a.num("max-lag-s", Some(30.0)))
+    };
     let threads: u32 = a.num("threads", Some(3));
     let ranges = Ranges::from_args(a)?;
     // a row is probed again this many writes after its write (0: not)
@@ -644,9 +651,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut search_p99 = a
         .get("search-p99-limit-us")
         .map(|_| SearchP99::new(a.num("search-p99-limit-us", None), shape.searches));
-    if search_p99.is_some() && (!max_lag_s.is_finite() || max_lag_s < 0.0) {
-        return Err("--max-lag-s must be finite and nonnegative".into());
-    }
     let truth_path = a.req("truth");
     let head = truth::header(
         &stream,
@@ -968,7 +972,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         } else {
             cls[c].push(us, sch, i, 0, 0);
             done = i;
-            if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
+            if rate > 0.0 && max_lag_s.is_some_and(|s| sch as f64 > s * 1e6) {
                 aborted = done;
                 break;
             }
@@ -1392,6 +1396,9 @@ mod tests {
 
     #[test]
     fn search_p99_stops_only_when_the_best_possible_finish_fails() {
+        let mut single_stall = SearchP99::new(100_000, 10_258);
+        assert!(!single_stall.record(30_000_001));
+        assert_eq!(single_stall.over, 1);
         let empty = SearchP99::new(100_000, 0);
         assert_eq!(empty.allowed, 0);
         for n in [
