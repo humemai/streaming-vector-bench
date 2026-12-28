@@ -30,7 +30,7 @@ These counts come from seed 3. Regenerate the window pools and exact answers for
 
 [AIMultiple](https://aimultiple.com/open-source-vector-databases) compares throughput under a 100 ms p99 budget. Here each valid run must have **search p99 at most 100 ms** measured from scheduled arrival through completion. A search at exactly 100 ms still qualifies. Only stream searches count. A slow write can delay later searches.
 
-For a trace with N planned searches, the scorer uses the zero-based rank `round(0.99 × (N − 1))`, with ties rounded up. Subtract that rank from N to get the first disqualifying count above 100 ms. The driver stops as soon as that count is reached. Checking the p99 of a prefix would incorrectly stop a run that could recover. The driver records `planned_searches`, `search_p99_limit_us`, `p99_stopped`, and `max_lag_s`. The paired driver records `max_lag_s` as `null`. Search p99 is the only latency criterion. A long write matters through the delay it adds to subsequent searches. An individual delay has no separate cutoff.
+For a trace with N planned searches, the scorer uses the zero-based rank `round(0.99 × (N − 1))`, with ties rounded up. Subtract that rank from N to get the first disqualifying count above 100 ms. The driver stops as soon as that count is reached. Checking the p99 of a prefix would incorrectly stop a run that could recover. The driver records `planned_searches`, `search_p99_limit_us`, `p99_stopped`, and `max_lag_s`. The paired driver records `max_lag_s` as `null`. Search p99 is the only latency criterion. The paired driver reports recall and the slowest operation without applying the standalone thresholds to `meets_limits`. A long write matters through the delay it adds to subsequent searches. An individual delay has no separate cutoff.
 
 Each run schedules **500 mixed operations per second** across searches, adds, updates, and deletes. The [Zilliz VectorDBBench streaming leaderboard](https://zilliz.com/vdbbench-leaderboard) inspired the choice of 500. Its Cohere-10M test inserts 500 rows per second while searches run separately. Here a single ordered stream schedules one operation every 2 ms, even when the previous call takes longer. This rate tests whether a library keeps up with this particular mix.
 
@@ -81,14 +81,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin de840c8646123c00633b014c43919b9a7c2bf63c`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 9e754349847fa88303eac7219d233271815af95d`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive de840c8646123c00633b014c43919b9a7c2bf63c driver | tar -xf - -C paired-driver
+git archive 9e754349847fa88303eac7219d233271815af95d driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
