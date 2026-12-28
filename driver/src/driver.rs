@@ -972,7 +972,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 aborted = done;
                 break;
             }
-            if c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
+            // On the last operation the full latency record decides the outcome.
+            // Keep the final checkpoint and fresh control in that case.
+            if i < ops && c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
                 p99_stopped = true;
                 aborted = done;
                 break;
