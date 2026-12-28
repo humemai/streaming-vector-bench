@@ -220,6 +220,12 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         ]);
         assert_eq!(r["search_p99_limit_us"], 100_000);
         assert_eq!(r["planned_searches"], planned);
+        let initial = &r["checkpoints"][0];
+        if matches!(mix, "growth" | "window") {
+            assert_eq!(initial["idle_timed_queries"], 1);
+        } else {
+            assert!(initial.get("idle_timed_queries").is_none());
+        }
         assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
         assert_eq!(r["p99_stopped"], true);
         assert_eq!(r["aborted_at_op"], searches[allowed]);

@@ -824,10 +824,20 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (effort, target_met, sweep) =
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
     // the first checkpoint, scored (not used for the choice)
-    let (r0, mut lat0) = score(&idx, &scored, &truth[0], effort)?;
+    // For paired workloads warm the full held-out set once, then time each row
+    // once. The second pass also supplies recall. Later checkpoints stay short.
+    let paired = matches!(mix.as_str(), "growth" | "window");
+    let (r0, mut lat0) = if paired {
+        recall_on(&idx, &scored, &truth[0], effort, 2)?
+    } else {
+        score(&idx, &scored, &truth[0], effort)?
+    };
     let m = memstat::now();
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99),
         "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_rss(m, base_after_load)});
+    if paired {
+        ckpt0["idle_timed_queries"] = json!(lat0.len());
+    }
     if aging {
         ckpt0["label"] = json!("load");
         ckpt0["renewals"] = json!(0.0);
