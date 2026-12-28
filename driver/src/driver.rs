@@ -1198,7 +1198,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .max()
             .unwrap_or(0),
     );
-    let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
+    let verdict = maint_failed.is_none()
+        && match &search_p99 {
+            Some(p) => aborted == 0 && done == ops && viol == 0 && p99 <= p.limit_us,
+            None => meets_limits(recall_min, p99, slowest, aborted > 0),
+        };
     let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
     let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
     let hwm_ge_sampled: Vec<bool> = peaks.iter().map(|p| p.hwm >= p.sampled).collect();

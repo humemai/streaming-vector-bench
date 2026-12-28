@@ -228,6 +228,7 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         assert_eq!(r["aborted_at_op"], 0);
         assert_eq!(r["ops_done"], spec.ops);
         assert_eq!(r["search"]["n"], planned);
+        assert_eq!(r["meets_limits"], true);
         if mix == "aging" {
             assert!(r["aging"]["fresh_control"].is_object());
         }
