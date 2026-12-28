@@ -517,7 +517,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     if lag:
         search["sched_max_us"] = 30_000_001
         search["over_100ms"] = max(1, search["over_100ms"])
-        if search["n"] < 51:
+        if search["over_100ms"] >= paired.slow_limit(search["n"]):
             search["sched_p99_us"] = 30_000_001
     count = 11 if mix == "write" else 13
     line = lib.line("100k", mix, metric, "local")
@@ -654,6 +654,19 @@ def test_paired_full_trace_can_miss_the_limit_on_the_last_search(tmp_path, study
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not excluded and runs[folder.name].failure == "search p99 over 100 ms"
     assert summary.events(row(aborted_at_op=10, p99_stopped=True)) == ["search p99 limit exceeded, stopped early"]
+
+
+def test_stop_reason_does_not_change_the_standalone_repeat_rule():
+    lag = row(aborted_at_op=10)
+    p99 = dict(lag, p99_stopped=True)
+    assert summary.events(lag) != summary.events(p99)
+    assert summary.repeat_lines(lag) == summary.repeat_lines(p99)
+
+
+def test_lag_on_the_51st_search_includes_the_maximum_in_p99(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1, ops_done=255, aborted_at_op=255)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not excluded and runs[folder.name].failure == "stopped early"
 
 
 def test_paired_accepts_the_inclusive_p99_limit(tmp_path, study):

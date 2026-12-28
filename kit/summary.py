@@ -97,12 +97,14 @@ COLUMNS = [
 FINISHED = ("deleted row returned", "recall target not reached after the load")  # events of a run that went to its end
 
 
-def events(r):
+def events(r, *, distinguish_stops=True):
     """What happened in a run besides its figures."""
     out = []
     if r["aborted_at_op"] or r["ops_done"] < r["ops"]:
         out.append(
-            "search p99 limit exceeded, stopped early" if r.get("p99_stopped") else "could not keep up, stopped early"
+            "search p99 limit exceeded, stopped early"
+            if distinguish_stops and r.get("p99_stopped")
+            else "could not keep up, stopped early"
         )
     if r["violations_deleted_returned"]:
         out.append(FINISHED[0])
@@ -113,7 +115,7 @@ def events(r):
 
 def repeat_lines(r):
     """Only for the repeat rule, which was fixed before the runs: two more runs when the first three do not fall on the same side of these lines."""
-    out = events(r)
+    out = events(r, distinguish_stops=False)
     if r["recall_min"] < 0.95:
         out.append("recall below 0.95")
     if r["search"]["n"] and r["search"]["sched_p99_us"] > 100_000:
