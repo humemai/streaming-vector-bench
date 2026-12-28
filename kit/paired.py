@@ -3,7 +3,9 @@
     uv run --no-project python kit/paired.py report --dataset cohere --settings SETTINGS RESULTS...
     uv run --no-project python kit/paired.py next --dataset sift --settings SETTINGS RESULTS...
 
-Use one dataset per call. Both datasets, sizes and workloads share four slots on CPUs 0-7.
+Use one dataset per call. Each run uses 500 mixed operations/s and a two-CPU quota on
+performance cores 0-7. Run one size at a time across both datasets and workloads.
+Adapt concurrency to measured contention and RAM, up to 12 runs at 100k or 8 at 1m.
 Each result directory contains the original kit run folders.
 Use an empty directory for a fresh study. Run next between attempts. Its labels are alternatives,
 one per pending workload. Never overlap attempts for the same dataset, library and size.
@@ -24,6 +26,7 @@ import summary
 
 DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
 CPUS = "0-7"
+RATE = 500
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 # Operation count and pool rows for seed 3, including the sliding window's blended updates.
 STREAMS = {
@@ -96,7 +99,7 @@ class Library:
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
-            f"ops {ops} settle {SETTLE[size]} rate 300 seed 3 threads 2 "
+            f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
             f"scored 3000+1000 effort 500+1000{suffix}"
         )
@@ -170,7 +173,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         ops=ops,
         mix=mix,
         seed=3,
-        rate=300.0,
+        rate=float(RATE),
         threads=2,
         target=0.97,
         tune_queries=1000,
@@ -439,6 +442,7 @@ def cell(values, digits):
 def report(libs, runs, excluded, dataset):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
+    print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [
         "Library",
@@ -494,7 +498,15 @@ def main(argv=None):
         runs, excluded = collect(dict.fromkeys(folder.resolve() for folder in args.folders), libs, args.dataset)
         if args.action == "next":
             print(
-                "At most four runs across both datasets, sizes and workloads. Labels are alternatives.", file=sys.stderr
+                f"{RATE} mixed operations/s per run. Two-CPU quota on performance cores {CPUS}. Labels are alternatives.",
+                file=sys.stderr,
+            )
+            print(
+                "One size at a time across both datasets and workloads. At most 12 runs at 100k or 8 at 1m.",
+                file=sys.stderr,
+            )
+            print(
+                "Use lower limits for measured contention, available RAM, or a lower controller cap.", file=sys.stderr
             )
             print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
             for label in schedule(libs, runs):

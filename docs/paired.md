@@ -2,7 +2,7 @@
 
 [Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) repeats both tests from fresh builds of the indexes at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. A change in ranking may reflect the data, the metric, or the library's implementation of that metric. Compare libraries within each dataset, size, and workload.
 
-The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases/tag/26.12.0) remain a separate Cohere study. Its [repeat rule](method.md#repeats) and fixed Java heaps apply only to that release. No old run contributes to the new medians.
+The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases/tag/26.12.0) remain a separate Cohere study at 300 operations per second. Its [repeat rule](method.md#repeats) and fixed Java heaps apply only to that release. No old run contributes to the new medians.
 
 ## What counts
 
@@ -11,13 +11,15 @@ The [26.12.0 results](https://github.com/humemai/streaming-vector-bench/releases
 - Replace only attempts invalidated by the [machine rules](method.md#when-a-run-does-not-count). Save the reason and the evidence before retrying the same label. The 5% threshold is for thermal throttling during measured time. Check row residency (at least 99.5%) and searches over 2 ms with a major page fault (more than one in 1,000). Check this before counting an early stop. A slow stream interrupted by disk interference is invalid. The disk rule never excuses a crash, a run that hit its own memory ceiling, or a returned deleted ID. Host averages alone cannot establish interference.
 - [Calibrate search effort](method.md#the-search-effort) after each build on the 1,000 tuning queries. The 0.97 recall@10 target guides effort selection. A subsequent drop in recall stays in the results. Score on 1,000 separate queries against exact neighbors of the current live rows. The scan reference does not supply the exact answers.
 
-## Why 300 operations per second and 30 seconds
+## Why 500 operations per second and 30 seconds
 
-The question is whether a library keeps up with the same stream as its peers. We keep the original rate of **300 total operations per second**, including searches. The schedule advances every 3.33 ms even when the previous call takes longer. Adding up waits and call time exposes the cost of a slow write to the searches behind it. This is one comparison point. It gives neither a throughput ceiling nor a typical production rate.
+Each run schedules **500 mixed operations per second** across searches, adds, updates, and deletes. The [Zilliz VectorDBBench streaming leaderboard](https://zilliz.com/vdbbench-leaderboard) inspired the choice of 500. Its Cohere-10M test inserts 500 rows per second while searches run separately. Here a single ordered stream schedules one operation every 2 ms, even when the previous call takes longer. A slow write can delay the searches behind it. This rate tests whether a library keeps up with this particular mix.
 
 The driver stops after a paced operation finishes **more than 30 seconds after it was due**. This gives a library time to catch up after a brief pause and bounds how far behind it can fall before the driver stops the stream. A single slow call can also cross the limit. The check runs when a call returns. It cannot interrupt a hung call. Recall checks pause the schedule, and the sliding window's back-to-back delete burst is measured separately. Skipping overdue writes would change which rows the next search ought to find.
 
-Both values are study choices. In the 182 published Cohere runs across 14 libraries, excluding the scan, 12 libraries finished both tests in every repeat at 100K and eight at 1M. That leaves several libraries to compare at each size and exposes overload. Applying a stricter 15-second cutoff to the recorded waits gives the same sets. At 10 seconds, JVector also drops out at 100K. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every [published run](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) of each library and size. The stopped runs cannot tell us whether a longer allowance would have let them recover.
+The 30-second cutoff is a study choice. [TopK Bench](https://www.topk.io/blog/20251201-topk-bench) describes its 60-second query warmup timeout as twice the measurement timeout, implying a 30-second query timeout. Our cutoff includes time spent waiting behind earlier calls. [PostgreSQL pgbench](https://www.postgresql.org/docs/current/pgbench.html) also measures from the scheduled start at a fixed rate. With a configurable latency limit it can skip overdue transactions. Our stream requires every write in order.
+
+In the [182 published library runs](https://github.com/humemai/streaming-vector-bench/tree/26.12.0/results) at 300 operations per second, excluding the scan, the same 12 libraries at 100K and eight at 1M finished both tests in every repeat under cutoffs of 15, 20, and 30 seconds. To check this, take the largest `sched_max_us` across nonempty search, add, update, and delete records in every completed run. Keep a library at a size only if every run of both tests finished and stayed within the cutoff. Repeat this check on the new 500 operations per second runs. A stopped stream cannot show whether it would have recovered with more time.
 
 ## Settings and resources
 
@@ -32,9 +34,11 @@ Lucene and JVector share the same heap ceiling at each size. Leave `-Xms` unset 
 
 The process limits include the driver and apply to every library. Set both `BK_LUCENE_JVM_OPTS` and `BK_JVECTOR_JVM_OPTS` to the corresponding string before running the label. Unset `_JAVA_OPTIONS`, `JAVA_TOOL_OPTIONS`, and `JDK_JAVA_OPTIONS` before timing. Verify `jvm_args` in the load and end statistics when available. The bridge settings replace the adapter's default heap flags. The kit records the SHA256 of the bridge override in `env.txt` before launch. If a Java crash or a statistics error leaves no recorded JVM arguments, the reporter requires this evidence. Treat an unverified launch as a configuration problem and check the original logs.
 
-Run both workloads on the same eight performance cores (CPUs 0–7 on EX63). Each run can use the whole pool with a quota of two CPUs' worth of time. This gives **four concurrent runs in total** across both datasets, sizes, and workloads. Use fewer when memory is tight, reserving room for mapped files and warm input rows. Interleave datasets, rotate the order across repeats, and separate memory-heavy builds. Do not overlap attempts for the same library, dataset, and size.
+Run both workloads on the same eight performance cores (CPUs 0–7 on EX63). Each run can use the whole pool with a quota of two CPUs' worth of time. Run **one size at a time** across both datasets and workloads. The ceilings are **12 concurrent runs at 100K** and **eight at 1M**. These are upper bounds. The sum of the quotas can exceed the pool's capacity.
 
-Use one scheduler for all kit copies. Check the shared limit before launching each job and record actual start and end times, including failed and invalid attempts. The launcher checks each job's quota and core type. The reporter checks the core assignments, CPU mask, quota, and memory limit for each counted attempt. Neither sees all concurrent jobs. Verify overlap from the scheduler log.
+Adjust admission using measured contention and available RAM. Before each launch, check the active jobs, CPU pressure, and memory headroom for the new job, including mapped files and warm input rows. Use the lower limit whenever the controller admits fewer jobs. Interleave datasets, rotate the order across repeats, and separate memory-heavy builds. Do not overlap attempts for the same library, dataset, and size.
+
+Use one scheduler for all kit copies. Record the admission limits, measurements, and actual start and end times, including failed and invalid attempts. For this study these shared limits replace the core-count rule in the release method and the advice printed by `order`. The launcher checks each job's quota and core type. The reporter checks the core assignments, CPU mask, quota, and memory limit for each counted attempt. Neither sees all concurrent jobs. Verify overlap from the scheduler log.
 
 ### Threads and memory
 
@@ -81,7 +85,8 @@ do
     dir="paired/$dataset/$rev/kit"
     mkdir -p "$dir"
     cp kit/{*.py,config.env,run_ab.sh,sums.sh} "$dir/"
-    sed -i "s/^COMMIT=.*/COMMIT=$commit/" "$dir/config.env"
+    sed -i -e "s/^COMMIT=.*/COMMIT=$commit/" -e 's/^RATE=.*/RATE=500/' "$dir/config.env"
+    grep -qx 'RATE=500' "$dir/config.env"
     if [[ "$rev" != 0702dc71 ]]; then
       sed 's/streaming-bench/churn-bench/g' kit/run_ab.sh > "$dir/run_ab.sh.new"
       bash -n "$dir/run_ab.sh.new"
@@ -105,7 +110,7 @@ done
 
 Unset `KIT_SRC`, `KIT_SETTINGS`, and all `KIT_ANY_*` overrides. Set `KIT_REPO="$PWD"`, `KIT_JDK` and `BK_JDK` to the JDK 25 directory, and export the JVM options above for 100K. For each copy set `KIT_DATA` to the corresponding vector directory, `KIT_METRIC` to `cos` or `l2`, and `KIT_WORK` to a fresh directory on disk specific to that dataset and revision. Export these variables and keep them the same for every step with that copy.
 
-Set the following environment before the build, smoke checks, and timing. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
+Set the following environment before the build, smoke checks, and timing. Each copy above pins `RATE=500` in its checksummed configuration for both timed workloads at both sizes. The standalone kit defaults to 300 and the smoke check has its own rate. Use this Bash function for each label with the matching kit directory and exports. For example, `measure paired/cohere/52bb8df2/kit hnswlib-100k-aging-r1` uses the full performance pool.
 
 ```bash
 export KIT_CORE_write=p KIT_CORE_aging=p
@@ -140,7 +145,7 @@ measure() {
 ```
 
 1. Follow the [build and check steps](method.md#build-and-check) with each copy's `run_ab.sh` and the exports above. Run `build`, `data`, `truth-100k`, `truth-1m`, and `smoke` before timing. The small smoke test checks the integration and never eliminates a library.
-2. Start the [keeper](method.md#run-a-label) for each active copy and size with the same exports used for that copy’s build, including the absolute `PAIRED_DRIVER` path in any new terminal. Select the JVM options for that size. Start with `OUT=order` as a guide to rotation, then choose only eligible labels from `next` below. Use the paired `measure` function above for both workloads.
+2. Start the [keeper](method.md#run-a-label) for each active copy at the current size with the same exports used for that copy’s build, including the absolute `PAIRED_DRIVER` path in any new terminal. Select the JVM options for that size. Use `OUT=order` for rotation only. From `next` below, choose eligible labels at the current size and use the paired `measure` function for both workloads. Finish all attempts at that size before switching sizes.
 3. Run a label with the copy whose settings contain that library. Between attempts, check `RAN`, the log, heat, memory, and actual concurrency. Archive an invalid attempt outside the result directories with its reason before replacing it. An interrupted attempt without `RAN` has no counted result. The reporter recognizes a final heat check above the limit even without `RAN`. Pass an archive as another results directory only if every attempt in it failed the final heat check. Keep other machine exclusions, including excess concurrency, in a separate log outside all reporter inputs even when they have a `RAN` marker. Never retry a counted failure.
 4. Run the following from the repository root. Change `next` to `report` for Markdown tables. The directory arguments cover all three revisions for one dataset. The printed labels are alternatives, and the tool does not know which jobs are already running. A library may have a pending label in each workload. Choose one and check again after it ends.
 
