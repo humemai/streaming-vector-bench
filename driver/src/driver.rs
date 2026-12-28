@@ -652,6 +652,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut search_p99 = a
         .get("search-p99-limit-us")
         .map(|_| SearchP99::new(a.num("search-p99-limit-us", None), shape.searches));
+    if search_p99.is_some() && shape.searches == 0 {
+        return Err("--search-p99-limit-us requires at least one stream search".into());
+    }
     let truth_path = a.req("truth");
     let head = truth::header(
         &stream,
@@ -669,7 +672,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         match plan {
             Some(plan) => (
                 qs,
-                Stream::Age(Box::new(Aging::new(plan, shape.rows - shape.updates))),
+                Stream::Age(Box::new(Aging::replay(plan, shape.rows - shape.updates))),
                 plan.spec.checkpoints(),
             ),
             None => {
@@ -1448,7 +1451,7 @@ mod tests {
             let shape = stream.shape();
             assert_eq!(shape.searches, searches);
             assert_eq!(shape.deletes, shape.adds);
-            let mut w = Aging::new(plan, shape.rows - shape.updates);
+            let mut w = Aging::replay(plan, shape.rows - shape.updates);
             let burst_end = spec.burst_at() + spec.burst_len();
             let mut refill = None;
             let mut last_original = None;
@@ -1466,6 +1469,7 @@ mod tests {
             assert_eq!(last_original, Some(turnover));
             assert_eq!(w.len(), n);
             if mix == "window" {
+                assert!(w.blends.is_empty());
                 assert!(w.map.keys().all(|id| *id as usize > n));
                 assert_eq!(
                     shape.rows,

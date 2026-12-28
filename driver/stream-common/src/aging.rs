@@ -151,6 +151,7 @@ pub struct Aging {
     upd_k: usize,
     sc: usize,
     pending_delete: bool,
+    record_blends: bool,
     pub blends: Vec<Blend>,
 }
 
@@ -173,6 +174,7 @@ impl Aging {
             upd_k: 0,
             sc: 0,
             pending_delete: false,
+            record_blends: true,
             blends: vec![],
         };
         for _ in 0..spec.n {
@@ -183,6 +185,15 @@ impl Aging {
         }
         w
     }
+
+    /// Only pool construction needs the blend list. Keep the original aging run's memory
+    /// behavior for reproducibility, but avoid charging the window's list to the library.
+    pub fn replay(plan: AgingPlan, upd_base: usize) -> Aging {
+        let mut w = Aging::new(plan, upd_base);
+        w.record_blends = !plan.window;
+        w
+    }
+
     /// The pool rows the stream of `spec` needs: found by running it once.
     pub fn layout(plan: impl Into<AgingPlan>) -> Layout {
         let plan = plan.into();
@@ -261,12 +272,14 @@ impl Aging {
             let t = BLEND_MIN + BLEND_SPAN * ((self.rnd() >> 40) as f32 / (1u64 << 24) as f32);
             let index = self.upd_base + self.upd_k;
             self.upd_k += 1;
-            self.blends.push(Blend {
-                index,
-                old: self.map[&id],
-                fresh,
-                t,
-            });
+            if self.record_blends {
+                self.blends.push(Blend {
+                    index,
+                    old: self.map[&id],
+                    fresh,
+                    t,
+                });
+            }
             self.map.insert(id, index);
             return Op::Update(id, index);
         }
