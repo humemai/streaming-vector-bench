@@ -22,7 +22,7 @@ use vector_stream::data::{Bin, K, Op, Workload, read_queries};
 use vector_stream::pace::Pacer;
 use vector_stream::proc::{cpu_s, status};
 use vector_stream::score::{
-    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
+    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, pct_index, recall,
 };
 
 pub const PIN: &str = env!("CARGO_PKG_VERSION");
@@ -547,6 +547,36 @@ fn equal_recall(
     }))
 }
 
+/// Even if every remaining search meets the limit, the final p99 fails once
+/// more searches have missed it than can fit above the scorer's rank.
+struct SearchP99 {
+    limit_us: u64,
+    allowed: usize,
+    over: usize,
+}
+
+impl SearchP99 {
+    fn new(limit_us: u64, planned: usize) -> Self {
+        let allowed = if planned == 0 {
+            0
+        } else {
+            planned - 1 - pct_index(planned, 0.99)
+        };
+        Self {
+            limit_us,
+            allowed,
+            over: 0,
+        }
+    }
+
+    fn record(&mut self, scheduled_us: u64) -> bool {
+        if scheduled_us > self.limit_us {
+            self.over += 1;
+        }
+        self.over > self.allowed
+    }
+}
+
 pub fn run_cmd(a: &Args) -> Res<()> {
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
@@ -611,6 +641,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
 
     let shape = stream.shape();
+    let mut search_p99 = a
+        .get("search-p99-limit-us")
+        .map(|_| SearchP99::new(a.num("search-p99-limit-us", None), shape.searches));
+    if search_p99.is_some() && (!max_lag_s.is_finite() || max_lag_s < 0.0) {
+        return Err("--max-lag-s must be finite and nonnegative".into());
+    }
     let truth_path = a.req("truth");
     let head = truth::header(
         &stream,
@@ -843,6 +879,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         .map_or(0.0, |d| d.as_secs_f64());
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
+    let mut p99_stopped = false;
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
         let op = w.next_op();
@@ -932,7 +969,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             cls[c].push(us, sch, i, 0, 0);
             done = i;
             if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
-                aborted = i;
+                aborted = done;
+                break;
+            }
+            if c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
+                p99_stopped = true;
+                aborted = done;
                 break;
             }
         }
@@ -1245,6 +1287,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
     });
+    if let Some(p) = &search_p99 {
+        line["search_p99_limit_us"] = json!(p.limit_us);
+        line["planned_searches"] = json!(shape.searches);
+        line["p99_stopped"] = json!(p99_stopped);
+        line["max_lag_s"] = json!(max_lag_s);
+    }
     if aging {
         let recall_of = |label: &str| {
             ck.iter()
@@ -1278,7 +1326,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let mut bu = burst_us.clone();
         line["aging"] = json!({
             "renewals": dels as f64 / n as f64,
-            "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),
+            "recall_start": recall_of("load"),
+            "recall_end": if search_p99.is_some() && aborted > 0 { None } else { recall_of("tenth") },
             "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
             "recall_lowest": lowest.map(|c| c["recall"].clone()), "recall_lowest_at": lowest.map(|c| json!({"ckpt": c["ckpt"], "op": c["op"], "label": c["label"]})),
             "recall_slope_per_renewal": slope(&steady),
@@ -1338,6 +1387,75 @@ mod tests {
     use super::*;
 
     const GRID: [f64; 6] = [10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+
+    #[test]
+    fn search_p99_stops_only_when_the_best_possible_finish_fails() {
+        let empty = SearchP99::new(100_000, 0);
+        assert_eq!(empty.allowed, 0);
+        for n in [
+            1, 50, 51, 52, 100, 101, 151, 152, 10_258, 103_764, 52_816, 528_344,
+        ] {
+            let mut guard = SearchP99::new(100_000, n);
+            assert!(!guard.record(100_000));
+            for _ in 0..guard.allowed {
+                assert!(!guard.record(100_001));
+            }
+            let mut best = vec![100_000; n];
+            best[..guard.allowed].fill(100_001);
+            assert_eq!(pct(&mut best, 0.99), 100_000, "n={n}");
+            assert!(guard.record(100_001));
+            best[0] = 100_001;
+            assert_eq!(pct(&mut best, 0.99), 100_001, "n={n}");
+        }
+    }
+
+    #[test]
+    fn planned_searches_and_aging_turnover_follow_the_seeded_streams() {
+        for (n, ops, searches) in [(100_000, 93_700, 10_258), (1_000_000, 939_920, 103_764)] {
+            let stream = truth::Stream {
+                n,
+                ops,
+                seed: 3,
+                mix: "write".into(),
+                settle_ops: 0,
+            };
+            assert_eq!(stream.shape().searches, searches);
+        }
+        for (n, ops, settle_ops, searches, turnover) in [
+            (100_000, 263_940, 16_479, 52_816, 263_931),
+            (1_000_000, 2_639_570, 163_873, 528_344, 2_639_551),
+        ] {
+            let stream = truth::Stream {
+                n,
+                ops,
+                seed: 3,
+                mix: "aging".into(),
+                settle_ops,
+            };
+            let spec = stream.aging().unwrap();
+            spec.validate().unwrap();
+            let shape = stream.shape();
+            assert_eq!(shape.searches, searches);
+            assert_eq!(shape.deletes, shape.adds);
+            let mut w = Aging::new(spec, shape.rows - shape.updates);
+            let burst_end = spec.burst_at() + spec.burst_len();
+            let mut refill = None;
+            let mut last_original = None;
+            for i in 1..=ops {
+                if let Op::Delete(id) = w.next_op()
+                    && id as usize == n
+                {
+                    last_original = Some(i);
+                }
+                if i > burst_end && w.len() == n && refill.is_none() {
+                    refill = Some(i - burst_end);
+                }
+            }
+            assert_eq!(refill, Some(settle_ops));
+            assert_eq!(last_original, Some(turnover));
+            assert_eq!(w.len(), n);
+        }
+    }
 
     #[test]
     fn falling_file_rss_offsets_anon_growth_in_the_total() {

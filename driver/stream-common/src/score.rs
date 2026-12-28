@@ -2,12 +2,17 @@
 //! the choice of the search effort, and the limits of the update test.
 use crate::data::K;
 
+/// Zero-based rank in a nonempty sorted sample, shared by scoring and early stopping.
+pub fn pct_index(n: usize, p: f64) -> usize {
+    ((n - 1) as f64 * p).round() as usize
+}
+
 pub fn pct(v: &mut [u64], p: f64) -> u64 {
     if v.is_empty() {
         return 0;
     }
     v.sort_unstable();
-    v[((v.len() - 1) as f64 * p).round() as usize]
+    v[pct_index(v.len(), p)]
 }
 #[derive(Default)]
 pub struct Lat {

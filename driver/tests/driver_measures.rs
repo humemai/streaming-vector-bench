@@ -108,6 +108,126 @@ fn run(d: &Path, so: &str, params: &str) -> Value {
     serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap()
 }
 
+#[test]
+fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
+    use vector_stream::aging::{Aging, AgingSpec};
+    use vector_stream::data::{Op, Workload};
+    use vector_stream::score::pct_index;
+
+    for mix in ["write", "aging"] {
+        let d = dir(&format!("p99-{mix}"));
+        let so = compile(&d, &["-DBORROWS"]);
+        let p = |x: &str| d.join(x).to_str().unwrap().to_string();
+        let (pool, q, truth, out) = (p("pool.bin"), p("q.bin"), p("truth.bin"), p("out.jsonl"));
+        let spec = AgingSpec {
+            n: 100,
+            ops: 1000,
+            seed: 3,
+            settle_ops: 30,
+        };
+        let layout = Aging::layout(spec);
+        vectors(
+            Path::new(&pool),
+            if mix == "aging" { layout.total() } else { 1100 },
+            1,
+        );
+        vectors(Path::new(&q), 5000, 2);
+        let same = [
+            "--pool",
+            &pool,
+            "--queries",
+            &q,
+            "--n",
+            "100",
+            "--mix",
+            mix,
+            "--ops",
+            "1000",
+            "--seed",
+            "3",
+            "--settle-ops",
+            "30",
+            "--scored-queries",
+            "1",
+            "--tune-queries",
+            "1",
+        ];
+        streaming_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
+        let run = |extra: &[&str]| {
+            streaming_bench(
+                &[
+                    &["run"],
+                    &same[..],
+                    &[
+                        "--truth",
+                        &truth,
+                        "--adapter",
+                        &so,
+                        "--work",
+                        d.to_str().unwrap(),
+                        "--out",
+                        &out,
+                        "--effort-grid",
+                        "10",
+                        "--search-p99-limit-us",
+                        "100000",
+                    ],
+                    extra,
+                ]
+                .concat(),
+            );
+            let lines = std::fs::read_to_string(&out).unwrap();
+            serde_json::from_str::<Value>(lines.lines().last().unwrap()).unwrap()
+        };
+        let mut age = Aging::new(spec, layout.ordered);
+        let mut write = Workload::new(3, 100, 5000, mix);
+        let searches: Vec<_> = (1..=spec.ops)
+            .filter(|_| {
+                let op = if mix == "aging" {
+                    age.next_op()
+                } else {
+                    write.next_op()
+                };
+                matches!(op, Op::Search(_))
+            })
+            .collect();
+        let planned = searches.len();
+        let allowed = planned - 1 - pct_index(planned, 0.99);
+
+        let r = run(&["--rate", "0", "--params", r#"{"search_us":105000}"#]);
+        assert_eq!(r["search_p99_limit_us"], 100_000);
+        assert_eq!(r["planned_searches"], planned);
+        assert_eq!(r["max_lag_s"], 30.0);
+        assert_eq!(r["p99_stopped"], true);
+        assert_eq!(r["aborted_at_op"], searches[allowed]);
+        assert_eq!(r["ops_done"], r["aborted_at_op"]);
+        assert_eq!(r["search"]["n"], allowed + 1);
+        assert_eq!(r["meets_limits"], false);
+        assert_eq!(r["maintain"]["drain"]["complete"], true);
+        assert_eq!(r["adapter_stats_end"]["pending"], 0);
+        assert_eq!(r["checkpoints"].as_array().unwrap().len(), 1);
+        assert!(r["aging"]["fresh_control"].is_null());
+        assert!(r["aging"]["recall_end"].is_null());
+
+        let r = run(&["--rate", "1000", "--max-lag-s", "0"]);
+        assert_eq!(r["ops_done"], 1);
+        assert_eq!(r["aborted_at_op"], 1);
+        assert_eq!(r["p99_stopped"], false);
+        assert_eq!(r["max_lag_s"], 0.0);
+        assert_eq!(r["search"]["n"], usize::from(searches[0] == 1));
+        assert_eq!(r["meets_limits"], false);
+
+        let r = run(&["--rate", "0"]);
+        assert_eq!(r["p99_stopped"], false);
+        assert_eq!(r["aborted_at_op"], 0);
+        assert_eq!(r["ops_done"], spec.ops);
+        assert_eq!(r["search"]["n"], planned);
+        if mix == "aging" {
+            assert!(r["aging"]["fresh_control"].is_object());
+        }
+    }
+}
+
 fn f(v: &Value) -> f64 {
     v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
 }
@@ -334,6 +454,14 @@ fn the_flush_is_not_load_time_and_equal_recall_is_measured_at_the_end() {
         r#"{"search_us":100,"flush_us":1500000,"need_effort":57}"#,
     );
     assert_eq!(r["result_version"], 3);
+    for field in [
+        "search_p99_limit_us",
+        "planned_searches",
+        "p99_stopped",
+        "max_lag_s",
+    ] {
+        assert!(r.get(field).is_none());
+    }
     assert_eq!(r["truth"]["version"], 2);
     assert!((f(&r["load_flush_s"]) - 1.5).abs() < 1e-9);
     assert!(f(&r["load_wall_s"]) >= 1.5);
