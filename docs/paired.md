@@ -26,7 +26,9 @@ These are synthetic scenarios. They also differ in arrival order, edit size, and
 
 ## Workload length
 
-The growth stream ends at the first multiple of ten operations where obsolete versions would reach 25% in an index without cleanup. Divide updates plus deletes by initial rows plus adds plus updates. Every adapter sees the same sequence even if it immediately reuses storage. The [driver audit](https://github.com/humemai/streaming-vector-bench/commit/d676a0c057c81c4d1ffa4ee214a9f38ea9e8a969) found that the earlier workload ended at 18.7%, missing a 20% rebuild trigger. The 25% endpoint leaves room to observe behavior after crossing 20%. It sets the trace length. It neither measures actual obsolete storage nor decides whether a run qualifies. For example, [Qdrant's vacuum optimizer](https://qdrant.tech/documentation/ops-optimization/optimizer/) considers individual segments, which can reach their thresholds at different times.
+The growth stream ends at the first multiple of ten operations where obsolete versions would reach 25% in an index without cleanup. Divide updates plus deletes by initial rows plus adds plus updates. Every adapter sees the same sequence even if it immediately reuses storage. [Qdrant Edge's vacuum test](https://github.com/qdrant/qdrant/blob/59dc45d1027ff33546093a6448b28a53d719544b/lib/edge/src/edge_shard/optimize.rs#L310-L339) deletes 250 of 1,000 points to cross a 20% cleanup threshold. This provides an independent precedent for testing beyond 20%. Our [driver audit](https://github.com/humemai/streaming-vector-bench/commit/d676a0c057c81c4d1ffa4ee214a9f38ea9e8a969) found that a shorter stream ended at 18.7% and missed a 20% rebuild trigger.
+
+The 25% endpoint sets the length of the growth test. It gives the index time to respond after the model crosses 20%. [Qdrant's optimizer](https://qdrant.tech/documentation/ops-optimization/optimizer/) considers actual deletions within individual segments. Our model counts obsolete versions across the whole collection. It cannot predict when any library will reclaim space and has no bearing on whether a run qualifies.
 
 For the sliding window, run until all original IDs have expired and the live count is back at its starting value, rounded to the first qualifying multiple of ten for the checkpoint schedule. This allows 5 extra replacements at 100K and 1 at 1M. [IP-DiskANN](https://arxiv.org/abs/2502.13826) also measures a full window replacement. This study adds updates and a burst of deletes. After the burst, score the first operation that restores the initial live count. The field `settle_ops` counts operations from the end of the burst to that refill.
 
@@ -98,14 +100,14 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
-Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 1a508ca279e27767e32ef9e70858ac06a7479679`. Run the Bash snippets from the repository root in the same shell.
+Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin bbaf4ccba98cafe5bca81f2741842b20ec74d881`. Run the Bash snippets from the repository root in the same shell.
 
 ```bash
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 (
 set -eo pipefail
 mkdir paired-driver
-git archive 1a508ca279e27767e32ef9e70858ac06a7479679 driver | tar -xf - -C paired-driver
+git archive bbaf4ccba98cafe5bca81f2741842b20ec74d881 driver | tar -xf - -C paired-driver
 cd paired-driver
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 export RUSTUP_TOOLCHAIN=1.101.0
@@ -116,7 +118,7 @@ cat driver.sha256
 )
 ```
 
-Prepare six copies of the current kit in a fresh directory. Each uses the adapters of the [corresponding release build](method.md#prepare-the-three-builds). The run log names the adapter revision. Pin the newly built driver's SHA256 in every copy. The kit checks it before a timed run with a p99 limit, including runs that crash before writing any results. Use `paired-driver/driver-compiler.txt` for the common driver. The Rust version in each kit’s `machine.json` describes its adapter checkout. The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
+Prepare six copies of the current kit in a fresh directory. Each uses the adapters of the [corresponding release build](method.md#prepare-the-three-builds). The run log names the adapter revision. Pin the newly built driver's SHA256 in every copy. The matched kit checks the binary before generating truth, running smoke checks, or starting timed work. An older driver can accept an unfamiliar mix name and run a different workload. Use `paired-driver/driver-compiler.txt` for the common driver. The Rust version in each kit’s `machine.json` describes its adapter checkout. The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
 
 ```bash
 (

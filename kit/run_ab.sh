@@ -252,6 +252,14 @@ if "max_lag_s" not in record or record["max_lag_s"] is not None:
     echo "result" > "$R/RAN"
 }
 
+# Earlier drivers accept unknown mix names and silently generate another stream.
+if [ "${KIT_MATCHED:-0}" = 1 ]; then
+    case "$OUT" in
+        build|data|order|summary) ;;
+        *) [ -x "$D" ] && p99_driver_matches || refuse "matched workloads require the pinned driver" 4 ;;
+    esac
+fi
+
 case "$OUT" in
     build)
         exec 9> "$WORK/build.lock"; flock -n 9 || refuse "another build is going"

@@ -355,6 +355,15 @@ esac
     ] * 2
     calls.write_text("")
     monkeypatch.setenv("KIT_MATCHED", "1")
+    for label in ("truth-100k", "smoke", "fake-100k-write-r1"):
+        monkeypatch.setenv("OUT", label)
+        assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 4
+    assert not calls.read_text()
+    digest = hashlib.sha256(driver.read_bytes()).hexdigest()
+    config = kit / "config.env"
+    config.write_text(config.read_text() + f"\nP99_DRIVER_SHA256={digest}\n")
+    shutil.copy(HERE / "sums.sh", kit)
+    subprocess.run(["bash", "sums.sh"], cwd=kit, check=True)
     monkeypatch.setenv("KIT_NEW_START", "0")
     (tmp_path / "pool").write_bytes(struct.pack("<IIf", 1, 1, 0))
     for flag in ("MEM", "CPUS", "HEAT"):
