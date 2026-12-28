@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use vector_stream::Res;
-use vector_stream::aging::{Aging, AgingSpec, slope};
+use vector_stream::aging::{Aging, slope};
 use vector_stream::data::{Bin, K, Op, Workload, read_queries};
 use vector_stream::pace::Pacer;
 use vector_stream::proc::{cpu_s, status};
@@ -258,7 +258,7 @@ fn resident<T: Clone>(n: usize, any: T) -> Vec<T> {
     v
 }
 
-/// The stream of the run: one of the frozen mixes, or the aging workload (`--mix aging`).
+/// The stream of the run: a standard mix or a FIFO workload (`--mix aging` or `--mix window`).
 enum Stream {
     Std(Workload),
     Age(Box<Aging>),
@@ -587,7 +587,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the effort is chosen at a small margin above the limit of 0.95 that is judged: the choice is made once, after the load, on other queries
     // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
     let target: f64 = a.num("target", Some(0.97));
-    let aging = mix == "aging";
+    let plan = stream.aging();
+    let aging = plan.is_some();
     // the write stream runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
     let max_lag_s: Option<f64> = if a.get("search-p99-limit-us").is_some() {
@@ -665,11 +666,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let dim = bin.d;
     let (qs, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = {
         let qs = read_queries(&a.req("queries"), 5000)?;
-        match stream.aging() {
-            Some(spec) => (
+        match plan {
+            Some(plan) => (
                 qs,
-                Stream::Age(Box::new(Aging::new(spec, Aging::layout(spec).ordered))),
-                spec.checkpoints(),
+                Stream::Age(Box::new(Aging::new(plan, shape.rows - shape.updates))),
+                plan.spec.checkpoints(),
             ),
             None => {
                 let step = (ops / 10).max(1);
@@ -859,13 +860,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut ck: Vec<Value> = vec![ckpt0];
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
-    let burst_len = AgingSpec {
-        n,
-        ops,
-        settle_ops: 1,
-        seed,
-    }
-    .burst_len();
+    let burst_len = plan.map_or(0, |p| p.spec.burst_len());
     let (mut burst_t0, mut skipped) = (None::<Instant>, 0usize);
     // the driver's own threads in the process's CPU: the sampler, and the maintenance thread's polls that find nothing to do
     let (sampler0, maint0, work0) = (
@@ -888,14 +883,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     for i in 1..=ops {
         let op = w.next_op();
         // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
-        let in_burst = aging
-            && AgingSpec {
-                n,
-                ops,
-                settle_ops: 1,
-                seed,
-            }
-            .in_burst(i);
+        let in_burst = plan.is_some_and(|p| p.spec.in_burst(i));
         if in_burst {
             burst_t0.get_or_insert_with(Instant::now);
             skipped += 1;
@@ -1424,33 +1412,43 @@ mod tests {
 
     #[test]
     fn planned_searches_and_aging_turnover_follow_the_seeded_streams() {
-        for (n, ops, searches) in [(100_000, 93_700, 10_258), (1_000_000, 939_920, 103_764)] {
-            let stream = truth::Stream {
-                n,
-                ops,
-                seed: 3,
-                mix: "write".into(),
-                settle_ops: 0,
-            };
-            assert_eq!(stream.shape().searches, searches);
-        }
-        for (n, ops, settle_ops, searches, turnover) in [
-            (100_000, 263_940, 16_479, 52_816, 263_931),
-            (1_000_000, 2_639_570, 163_873, 528_344, 2_639_551),
+        for (mix, n, ops, searches) in [
+            ("write", 100_000, 93_700, 10_258),
+            ("write", 1_000_000, 939_920, 103_764),
+            ("growth", 10_000, 9_900, 1_928),
+            ("growth", 100_000, 100_110, 19_987),
+            ("growth", 1_000_000, 999_380, 198_973),
         ] {
             let stream = truth::Stream {
                 n,
                 ops,
                 seed: 3,
-                mix: "aging".into(),
+                mix: mix.into(),
+                settle_ops: 0,
+            };
+            assert_eq!(stream.shape().searches, searches);
+        }
+        for (mix, n, ops, settle_ops, searches, turnover) in [
+            ("aging", 100_000, 263_940, 16_479, 52_816, 263_931),
+            ("aging", 1_000_000, 2_639_570, 163_873, 528_344, 2_639_551),
+            ("window", 10_000, 33_230, 2_385, 6_579, 33_217),
+            ("window", 100_000, 332_910, 23_078, 66_339, 332_884),
+            ("window", 1_000_000, 3_333_280, 233_934, 666_343, 3_333_278),
+        ] {
+            let stream = truth::Stream {
+                n,
+                ops,
+                seed: 3,
+                mix: mix.into(),
                 settle_ops,
             };
-            let spec = stream.aging().unwrap();
+            let plan = stream.aging().unwrap();
+            let spec = plan.spec;
             spec.validate().unwrap();
             let shape = stream.shape();
             assert_eq!(shape.searches, searches);
             assert_eq!(shape.deletes, shape.adds);
-            let mut w = Aging::new(spec, shape.rows - shape.updates);
+            let mut w = Aging::new(plan, shape.rows - shape.updates);
             let burst_end = spec.burst_at() + spec.burst_len();
             let mut refill = None;
             let mut last_original = None;
@@ -1467,6 +1465,17 @@ mod tests {
             assert_eq!(refill, Some(settle_ops));
             assert_eq!(last_original, Some(turnover));
             assert_eq!(w.len(), n);
+            if mix == "window" {
+                assert!(w.map.keys().all(|id| *id as usize > n));
+                assert_eq!(
+                    shape.rows,
+                    match n {
+                        10_000 => 33_287,
+                        100_000 => 333_127,
+                        _ => 3_333_871,
+                    }
+                );
+            }
         }
     }
 

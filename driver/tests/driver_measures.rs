@@ -110,11 +110,11 @@ fn run(d: &Path, so: &str, params: &str) -> Value {
 
 #[test]
 fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
-    use vector_stream::aging::{Aging, AgingSpec};
+    use vector_stream::aging::{Aging, AgingPlan, AgingSpec};
     use vector_stream::data::{Op, Workload};
     use vector_stream::score::pct_index;
 
-    for mix in ["write", "aging"] {
+    for mix in ["write", "aging", "growth", "window"] {
         let d = dir(&format!("p99-{mix}"));
         let so = compile(&d, &["-DBORROWS"]);
         let p = |x: &str| d.join(x).to_str().unwrap().to_string();
@@ -125,12 +125,30 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
             seed: 3,
             settle_ops: 30,
         };
-        let layout = Aging::layout(spec);
-        vectors(
-            Path::new(&pool),
-            if mix == "aging" { layout.total() } else { 1100 },
-            1,
-        );
+        let plan = AgingPlan::for_mix(spec, mix);
+        if plan.is_some() {
+            let source = p("src.bin");
+            vectors(Path::new(&source), 1100, 1);
+            streaming_bench(&[
+                "aging-pool",
+                "--pool",
+                &source,
+                "--out",
+                &pool,
+                "--mix",
+                mix,
+                "--n",
+                "100",
+                "--ops",
+                "1000",
+                "--seed",
+                "3",
+                "--settle-ops",
+                "30",
+            ]);
+        } else {
+            vectors(Path::new(&pool), 1100, 1);
+        }
         vectors(Path::new(&q), 5000, 2);
         let same = [
             "--pool",
@@ -177,11 +195,11 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
             let lines = std::fs::read_to_string(&out).unwrap();
             serde_json::from_str::<Value>(lines.lines().last().unwrap()).unwrap()
         };
-        let mut age = Aging::new(spec, layout.ordered);
+        let mut age = plan.map(|plan| Aging::new(plan, Aging::layout(plan).ordered));
         let mut write = Workload::new(3, 100, 5000, mix);
         let searches: Vec<_> = (1..=spec.ops)
             .filter(|_| {
-                let op = if mix == "aging" {
+                let op = if let Some(age) = &mut age {
                     age.next_op()
                 } else {
                     write.next_op()
@@ -229,7 +247,9 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         assert_eq!(r["ops_done"], spec.ops);
         assert_eq!(r["search"]["n"], planned);
         assert_eq!(r["meets_limits"], true);
-        if mix == "aging" {
+        assert_eq!(r["mix"], mix);
+        if plan.is_some() {
+            assert_eq!(r["aging"]["burst"]["deletes"], 10);
             assert!(r["aging"]["fresh_control"].is_object());
         }
     }

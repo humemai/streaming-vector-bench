@@ -1,9 +1,10 @@
-//! The `aging` workload: a collection of constant size that is renewed several times, oldest rows first, with new rows that
+//! The `aging` and `window` workloads: a collection renewed oldest rows first, with new rows that
 //! arrive in clusters and drift, plus one burst of deletes. It is a stream of its own: the streams `read` and `write` of `data.rs` are frozen
 //! (`tests/frozen_streams.rs`) and nothing here touches them.
 //!
 //! * `n` rows at the start and `n` live all the time (one more for one operation): an add is followed at once by the delete of the oldest live
-//!   row (first in, first out, an expiring memory). 10 percent of the writes are updates of a random live row to a nearby vector.
+//!   row (first in, first out, an expiring memory). Both update random live rows to nearby vectors.
+//! * `aging` updates 10 percent of the add/update decisions. `window` targets 20 percent updates among all operations.
 //! * About 20 percent of the operations are searches, 80 percent writes (an add and its delete are two operations).
 //! * Halfway through, the oldest `n/10` rows are deleted back to back (the burst, operations `ops/2 + 1` to `ops/2 + n/10`); the adds that follow
 //!   refill the collection to `n` without deletes.
@@ -37,6 +38,32 @@ pub struct AgingSpec {
     /// the length of the last wait, in operations, between the burst and its last checkpoint (a minute at the default 300 operations per second)
     pub settle_ops: usize,
     pub seed: u64,
+}
+
+/// Keep the original stream for callers supplying just an `AgingSpec`.
+#[derive(Clone, Copy, Debug)]
+pub struct AgingPlan {
+    pub spec: AgingSpec,
+    window: bool,
+}
+
+impl From<AgingSpec> for AgingPlan {
+    fn from(spec: AgingSpec) -> Self {
+        Self {
+            spec,
+            window: false,
+        }
+    }
+}
+
+impl AgingPlan {
+    pub fn for_mix(spec: AgingSpec, mix: &str) -> Option<Self> {
+        match mix {
+            "aging" => Some(spec.into()),
+            "window" => Some(Self { spec, window: true }),
+            _ => None,
+        }
+    }
 }
 
 impl AgingSpec {
@@ -110,7 +137,7 @@ impl Layout {
 }
 
 pub struct Aging {
-    spec: AgingSpec,
+    plan: AgingPlan,
     rng: u64,
     i: usize,
     fifo: VecDeque<u32>,
@@ -129,9 +156,11 @@ pub struct Aging {
 
 impl Aging {
     /// `upd_base` is the first pool row of the updated vectors: `layout(spec).ordered`.
-    pub fn new(spec: AgingSpec, upd_base: usize) -> Aging {
+    pub fn new(plan: impl Into<AgingPlan>, upd_base: usize) -> Aging {
+        let plan = plan.into();
+        let spec = plan.spec;
         let mut w = Aging {
-            spec,
+            plan,
             rng: spec.seed.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xA5A5_5A5A_D1B5_4A32,
             i: 0,
             fifo: VecDeque::new(),
@@ -155,9 +184,10 @@ impl Aging {
         w
     }
     /// The pool rows the stream of `spec` needs: found by running it once.
-    pub fn layout(spec: AgingSpec) -> Layout {
-        let mut w = Aging::new(spec, 0);
-        for _ in 0..spec.ops {
+    pub fn layout(plan: impl Into<AgingPlan>) -> Layout {
+        let plan = plan.into();
+        let mut w = Aging::new(plan, 0);
+        for _ in 0..plan.spec.ops {
             w.next_op();
         }
         Layout {
@@ -202,7 +232,7 @@ impl Aging {
     }
     pub fn next_op(&mut self) -> Op {
         self.i += 1;
-        if self.spec.in_burst(self.i) {
+        if self.plan.spec.in_burst(self.i) {
             self.pending_delete = false;
             return self.delete_oldest();
         }
@@ -210,12 +240,20 @@ impl Aging {
             self.pending_delete = false;
             return self.delete_oldest();
         }
-        if self.rnd() % 1000 < SEARCH_PER_MILLE {
+        // Two searches, two updates and three adds make ten operations with the three forced deletes.
+        // The original mix draws again for each write.
+        let (search, update) = if self.plan.window {
+            let r = self.rnd() % 7;
+            (r < 2, (2..4).contains(&r))
+        } else {
+            let search = self.rnd() % 1000 < SEARCH_PER_MILLE;
+            (search, !search && self.rnd() % 100 < UPDATE_PERCENT)
+        };
+        if search {
             self.sc += 1;
             return Op::Search(SCORED + self.sc % (5000 - SCORED));
         }
-        let r = self.rnd() % 100;
-        if r < UPDATE_PERCENT && self.live.len() >= 10 {
+        if update && self.live.len() >= 10 {
             let j = (self.rnd() % self.live.len() as u64) as usize;
             let id = self.live[j];
             let fresh = self.cursor;
@@ -236,7 +274,7 @@ impl Aging {
         self.next_id += 1;
         self.cursor += 1;
         self.put(id, pi);
-        self.pending_delete = self.live.len() > self.spec.n;
+        self.pending_delete = self.live.len() > self.plan.spec.n;
         Op::Add(id, pi)
     }
 }
@@ -368,14 +406,16 @@ pub struct PoolReport {
 pub fn build_pool(
     src_path: &str,
     out_path: &str,
-    spec: AgingSpec,
+    plan: impl Into<AgingPlan>,
     rows_per_cluster: usize,
     first_row: usize,
 ) -> Res<PoolReport> {
+    let plan = plan.into();
+    let spec = plan.spec;
     spec.validate()?;
     let src = Bin::open_from(src_path, first_row)?;
     let d = src.d;
-    let layout = Aging::layout(spec);
+    let layout = Aging::layout(plan);
     let src_rows = (std::fs::metadata(src_path)?.len() as usize - 8) / (d * 4);
     if src_rows < first_row + layout.ordered {
         return Err(format!(
@@ -397,7 +437,7 @@ pub fn build_pool(
         w.flush()?;
     }
     let dst = Bin::open(&tmp)?;
-    let mut st = Aging::new(spec, layout.ordered);
+    let mut st = Aging::new(plan, layout.ordered);
     for _ in 0..spec.ops {
         st.next_op();
     }
