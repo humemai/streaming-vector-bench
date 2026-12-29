@@ -394,7 +394,10 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   meta.read((char*)&smetric, 4);
   meta.read((char*)&built, 1);
   meta.read((char*)&n, 8);
-  if (!meta || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (!meta || built > 2 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (std::strcmp(tag, "bk-scann-1") && std::strcmp(tag, "bk-drct-16") && std::strcmp(tag, "bk-drct-32") &&
+      std::strcmp(tag, "bk-direct8") && std::strcmp(tag, "bk-tiny-08") && std::strcmp(tag, "bk-tiny-32"))
+    return fail(nullptr, BK_E_IO, "invalid ScaNN metadata tag");
   h->prm.tiny = std::strcmp(tag, "bk-tiny-08") == 0 || std::strcmp(tag, "bk-tiny-32") == 0;
   if (std::strcmp(tag, storage_tag(h->prm)) != 0) return fail(nullptr, BK_E_ARG, "saved ScaNN mode differs");
   if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
@@ -403,7 +406,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   if (!meta) return fail(nullptr, BK_E_IO, "meta.bin is truncated");
   for (uint64_t i = 0; i < n; ++i) h->row[h->ext[i]] = (DatapointIndex)i;
   h->built = built != 0;
-  if (n) {
+  if (n || built == 2) {
     auto artifacts = ScannInterface::LoadArtifacts(std::string(path));
     if (!artifacts.ok()) return fail(nullptr, BK_E_IO, "scann load: " + std::string(artifacts.status().message()));
     if (!matches_mode(h->prm, std::get<0>(artifacts.value())))
@@ -604,7 +607,9 @@ int bk_save(bk_index* h, const char* path) {
   if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
   const uint32_t dim = h->dim;
   const int32_t metric = h->metric;
-  const uint8_t built = h->built;
+  // An emptied direct index still needs its trained partitions and codebook
+  // on the next insert. Distinguish it from a zero-row build with no assets.
+  const uint8_t built = h->scann && h->ext.empty() && h->prm.reorder == "none" ? 2 : h->built;
   const uint64_t n = h->ext.size();
   std::ofstream meta(std::string(path) + "/meta.bin", std::ios::binary);
   meta.write(storage_tag(h->prm), 10);
@@ -614,7 +619,7 @@ int bk_save(bk_index* h, const char* path) {
   meta.write((const char*)&n, 8);
   meta.write((const char*)h->ext.data(), n * 8);
   if (!meta.flush()) return fail(h, BK_E_IO, "cannot write meta.bin");
-  if (n) {
+  if (n || built == 2) {
     auto assets = h->scann->Serialize(path, true);
     if (!assets.ok()) return fail(h, BK_E_IO, "scann save: " + std::string(assets.status().message()));
     std::string text;

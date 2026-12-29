@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import paired
@@ -55,7 +56,6 @@ def choose(name, dataset, size, choices, root):
     """Only the fixed growth load is used to select a form. No outcome fields are inspected."""
     files = [(b, parse(lib.params), root / dataset / size / name / f"{b}.jsonl") for b, lib in choices.items()]
     decision = precision.select(name, dataset, size, files)
-    require(decision["status"] == "selected", f"{name}: no width reached the target, review {decision}")
     fingerprints = set()
     for entry in decision["checked"]:
         raw = Path(entry["path"]).read_bytes()
@@ -76,7 +76,7 @@ def choose(name, dataset, size, choices, root):
         entry["sha256"] = hashlib.sha256(raw).hexdigest()
     require(len(fingerprints) == 1, f"{name}: different calibration inputs")
     decision["pool"], decision["queries"] = fingerprints.pop()
-    return choices[decision["width"]], decision
+    return choices.get(decision["width"]), decision
 
 
 def validate_run(row, lib, dataset, selection, verified_failure=False):
@@ -120,8 +120,14 @@ def main():
         require(args.evidence is not None, "provide --evidence")
         libs, decisions = {}, {}
         for name, choices in specs.items():
-            libs[name], decisions[name] = choose(name, args.dataset, args.size, choices, args.evidence)
+            selected, decisions[name] = choose(name, args.dataset, args.size, choices, args.evidence)
+            if selected is not None:
+                libs[name] = selected
         require(len({(v["pool"], v["queries"]) for v in decisions.values()}) == 1, "different calibration inputs")
+        unresolved = sorted(set(specs) - set(libs))
+        message = "No direct form reached the tuning target for " + ", ".join(unresolved) + "."
+        if unresolved and args.action in ("settings", "next"):
+            print(message, file=sys.stderr)
         if args.action == "audit":
             print(json.dumps(decisions, indent=2))
         elif args.action == "settings":
@@ -139,6 +145,8 @@ def main():
             runs, excluded = paired.collect(folders, libs, args.dataset, size_only=args.size, verify=verify)
             if args.action == "report":
                 paired.report(libs, runs, excluded, args.dataset, sizes=(args.size,))
+                if unresolved:
+                    print("\n## Unresolved precision\n\n" + message)
             else:
                 for label in paired.schedule(libs, runs, sizes=(args.size,)):
                     print(label)

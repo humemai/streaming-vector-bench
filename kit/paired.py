@@ -410,7 +410,8 @@ def read(folder, lib, size, mix, dataset, verify=None):
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
     failure = outcome(row, marker, size, mix)
     if verify is not None:
-        verify(row, lib, bool(failure) and verified_launch)
+        # identity() has checked JVM options from the launch hash or recorded flags.
+        verify(row, lib, bool(failure))
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")

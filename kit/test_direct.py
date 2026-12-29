@@ -123,3 +123,11 @@ def test_java_failure_still_counts(tmp_path):
     row["adapter_stats_end"]["rerank"] = "fp32"
     with pytest.raises(KeyError):
         direct.validate_run(row, lib, "sift", selection, True)
+
+
+def test_miss_leaves_other_libraries_schedulable(tmp_path):
+    for bits in (8, 16, 32):
+        record(tmp_path, "100k", bits, hit=False)
+    lib, decision = choose(tmp_path)
+    assert lib is None and decision["status"] == "unresolved"
+    assert len(decision["checked"]) == 3 and decision["queries"] == "b" * 16
