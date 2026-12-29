@@ -424,9 +424,14 @@ def labels(lib, size, mix):
     return [f"{lib}-{size}-{mix}-r{i}" for i in REPS]
 
 
-def collect(folders, libs, dataset, *, size_only=None, verify=None):
+def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=()):
     """Validate before issuing any labels. A failed run can have an empty result file."""
-    known = {label: (lib, size, mix) for lib in libs for size, mix in STREAMS for label in labels(lib, size, mix)}
+    known = {
+        label: (lib, size, mix)
+        for lib in (*libs, *unresolved)
+        for size, mix in STREAMS
+        for label in labels(lib, size, mix)
+    }
     attempts, excluded = {}, []
     for root in folders:
         require(root.is_dir(), f"missing result directory {root}")
@@ -458,6 +463,9 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None):
             require(folder.name in known, f"unexpected label {folder.name}")
             lib, size, mix = known[folder.name]
             require(size_only is None or size == size_only, f"{folder.name}: wrong size for the selected settings")
+            if lib in unresolved:
+                excluded.append((folder.name, "unresolved precision"))
+                continue
             try:
                 attempt, share = read(folder, libs[lib], size, mix, dataset, verify)
             except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:

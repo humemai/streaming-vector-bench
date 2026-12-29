@@ -352,8 +352,15 @@ case "$OUT" in
         done
         [ "${#bad[@]}" = 0 ] || fail "smoke: ${bad[*]}" ;;
     order)
+        small="100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging"
+        large="1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging"
+        case "$direct_size" in
+            100k) claims="$small" ;;
+            1m) claims="$large" ;;
+            *) claims="$small,$large" ;;
+        esac
         uv run --no-project python -I -B "$HERE/order.py" --heavy "$HEAVY_1m" --cpu "$CLAIM_CPU" \
-            --claims "100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging,1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging" \
+            --claims "$claims" \
             "${LIBS[@]}" | tee "$R/order.txt" ;;
     summary)
         uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary

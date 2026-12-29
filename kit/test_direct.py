@@ -131,3 +131,16 @@ def test_miss_leaves_other_libraries_schedulable(tmp_path):
     lib, decision = choose(tmp_path)
     assert lib is None and decision["status"] == "unresolved"
     assert len(decision["checked"]) == 3 and decision["queries"] == "b" * 16
+
+
+def test_unresolved_archive_is_listed_without_blocking_others(tmp_path):
+    folder = tmp_path / "rabitq-1m-write-r1"
+    folder.mkdir()
+    (folder / "RAN").write_text("result")
+    (folder / "env.txt").write_text("")
+    libs = {"vsag": forms()["vsag"][8]}
+    runs, excluded = paired.collect([tmp_path], libs, "sift", size_only="1m", unresolved=["rabitq"])
+    assert not runs and excluded == [(folder.name, "unresolved precision")]
+    assert list(paired.schedule(libs, runs, sizes=("1m",))) == ["vsag-1m-write-r1", "vsag-1m-aging-r1"]
+    with pytest.raises(ValueError, match="wrong size"):
+        paired.collect([tmp_path], libs, "sift", size_only="100k", unresolved=["rabitq"])

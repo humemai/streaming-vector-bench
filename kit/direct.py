@@ -142,7 +142,9 @@ def main():
                 validate_run(row, lib, args.dataset, decisions[lib.name], verified_failure)
 
             folders = dict.fromkeys(folder.resolve() for folder in args.folders)
-            runs, excluded = paired.collect(folders, libs, args.dataset, size_only=args.size, verify=verify)
+            runs, excluded = paired.collect(
+                folders, libs, args.dataset, size_only=args.size, verify=verify, unresolved=unresolved
+            )
             if args.action == "report":
                 paired.report(libs, runs, excluded, args.dataset, sizes=(args.size,))
                 if unresolved:
