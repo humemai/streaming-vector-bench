@@ -13,6 +13,6 @@ VSAG ran under the name `vsag-marks`, to tell it from a second way of using it t
 The tables and the machine page are made from these files:
 
 ```sh
-uv run --no-project python -I kit/summary.py results --into README.md --into docs/results.md
+uv run --no-project python -I kit/summary.py results --into docs/summary.md --into docs/results.md
 uv run --no-project python -I kit/machine.py render results/build/machine.json --into docs/machine.md
 ```

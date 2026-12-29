@@ -1,4 +1,4 @@
-# Fairness
+# Fairness for 26.12.0
 
 ## What is equal
 

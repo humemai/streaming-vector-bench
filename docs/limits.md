@@ -1,4 +1,4 @@
-# Limits
+# Limits for 26.12.0
 
 - One machine and one data set (768 numbers per vector, cosine distance). Other data and dimensions can order the libraries differently.
 - The processor has AVX2 and no AVX-512. On one with AVX-512 the order can differ ([details](libraries.md#cpu-instructions)).
