@@ -63,6 +63,10 @@ fn streaming_bench(args: &[&str]) {
 
 /// `gen` and `run` of 2,000 rows of the write stream at its default length, unpaced.
 fn run(d: &Path, so: &str, params: &str) -> Value {
+    run_with(d, so, params, &[])
+}
+
+fn run_with(d: &Path, so: &str, params: &str, extra: &[&str]) -> Value {
     let p = |x: &str| d.join(x).to_str().unwrap().to_string();
     let (pool, q, truth, out) = (p("pool.bin"), p("q.bin"), p("truth.bin"), p("out.jsonl"));
     vectors(Path::new(&pool), 4000, 1);
@@ -102,10 +106,49 @@ fn run(d: &Path, so: &str, params: &str) -> Value {
                 "--late-probe-writes",
                 "100",
             ],
+            extra,
         ]
         .concat(),
     );
     serde_json::from_str(std::fs::read_to_string(out).unwrap().trim()).unwrap()
+}
+
+#[test]
+fn calibration_requires_a_key_and_value() {
+    for args in [
+        &["--calibrate-only"][..],
+        &["--no-save", "--calibrate-only"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_streaming-bench"))
+            .arg("run")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("needs a value")
+                || String::from_utf8_lossy(&out.stderr).contains("must be a key")
+        );
+    }
+}
+
+#[test]
+fn calibration_stops_after_the_tuning_sweep() {
+    let d = dir("calibration");
+    // Four grid settings and five bisection steps, two passes of 50 queries each.
+    let so = compile(&d, &["-DSEARCH_LIMIT=900"]);
+    let r = run_with(&d, &so, r#"{"need_effort":57}"#, &["--calibrate-only", "1"]);
+    assert_eq!(r["kind"], "calibration");
+    assert_eq!(r["setting"], 57.0);
+    assert_eq!(r["effort_tune_recall"], 1.0);
+    assert_eq!(r["target_met"], true);
+    assert_eq!(r["tune_truth_from_file"], true);
+    assert_eq!(r["params"]["capacity_hint"], r["capacity_hint"]);
+    let sweep = r["sweep"].as_array().unwrap();
+    assert_eq!(sweep.len(), 9);
+    assert!(sweep[4..].iter().all(|s| s["bisect"] == true));
+    assert!(r.get("checkpoints").is_none());
+    assert!(r.get("ops_done").is_none());
 }
 
 #[test]

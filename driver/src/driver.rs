@@ -577,7 +577,21 @@ impl SearchP99 {
     }
 }
 
+fn append_result(a: &Args, line: &Value) -> Res<()> {
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(a.req("out"))?;
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+
 pub fn run_cmd(a: &Args) -> Res<()> {
+    let calibrate_only = match a.get("calibrate-only").as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        _ => return Err("--calibrate-only expects 0 or 1".into()),
+    };
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
     let mix = a.req("mix");
@@ -798,7 +812,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut full_after_load = Value::Null;
     let (mut io_save, mut io_removed) = (None, Some(DiskIo::default()));
     let mut io2 = io1;
-    if a.get("no-save").is_none() && caps.persist {
+    if !calibrate_only && a.get("no-save").is_none() && caps.persist {
         let p = work.join(format!("{label}-{mix}-{n}-r{rep}.load.idx"));
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
@@ -823,6 +837,27 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
     let (effort, target_met, sweep) =
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
+    let tune_recall = sweep
+        .iter()
+        .rev()
+        .find(|s| s["setting"].as_f64() == Some(effort))
+        .map_or(Value::Null, |s| s["tune_recall"].clone());
+    if calibrate_only {
+        return append_result(
+            a,
+            &json!({
+                "kind": "calibration", "result_version": RESULT_VERSION, "arm": label,
+                "adapter": caps.raw, "params": pj, "capacity_hint": capacity_hint, "peak_live_rows": peak_live,
+                "metric": metric_name, "truth": head, "mix": mix, "rate": rate, "n": n, "ops": ops,
+                "seed": seed, "rep": rep, "threads": threads, "adapter_stats_load": stats_load,
+                "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
+                "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+                "tune_truth_from_file": tune_truth_from_file, "effort_grid": grid,
+                "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall,
+                "effort_bisect_step": EFFORT_STEP, "sweep": sweep,
+            }),
+        );
+    }
     // the first checkpoint, scored (not used for the choice)
     // For paired workloads warm the full held-out set once, then time each row
     // once. The second pass also supplies recall. Later checkpoints stay short.
@@ -1227,11 +1262,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             _ => Value::Null,
         }
     };
-    let tune_recall = sweep
-        .iter()
-        .rev()
-        .find(|s| s["setting"].as_f64() == Some(effort))
-        .map_or(Value::Null, |s| s["tune_recall"].clone());
     let mut line = json!({
         "capacity_hint": capacity_hint, "peak_live_rows": peak_live,
         "dead_rows_at_stream_end": dead_at_stream_end, "dead_rows_after_drain": stats_end["dead_rows"],
@@ -1372,11 +1402,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();
         line["aging"]["fresh_control"] = ctl;
     }
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(a.req("out"))?;
-    writeln!(f, "{line}")?;
+    append_result(a, &line)?;
     println!(
         "{label} n={n} rep={rep}: load {load_s:.1}s, stream {stream_s:.1}s, effort {effort}, recall min {recall_min:.3}, search p99 {:.1} ms, slowest {:.0} ms, peak {} MB (anon {} + file {}), meets limits: {}",
         p99 as f64 / 1000.0,

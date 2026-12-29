@@ -122,7 +122,12 @@ fn main() {
     }
     let kv = v[2..]
         .chunks(2)
-        .map(|c| (c[0].trim_start_matches("--").to_string(), c[1].clone()))
+        .map(|c| {
+            if v[1] == "run" && c[1] == "--calibrate-only" {
+                die("--calibrate-only must be a key followed by 1 or 0");
+            }
+            (c[0].trim_start_matches("--").to_string(), c[1].clone())
+        })
         .collect();
     let a = Args(kv);
     // `run` ends with 2 for an error of the setup (files, arguments, an adapter that does not open), and with 1 once the library is at work
