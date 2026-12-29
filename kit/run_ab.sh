@@ -363,6 +363,7 @@ case "$OUT" in
             --claims "$claims" \
             "${LIBS[@]}" | tee "$R/order.txt" ;;
     summary)
+        [[ -z "$direct_size" ]] || refuse "use kit/direct.py report with the precision evidence for $direct_size" 2
         uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
         cat "$R/tables.md" ;;
     *)

@@ -409,13 +409,13 @@ def read(folder, lib, size, mix, dataset, verify=None):
     row = parse(lines[0])
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
     failure = outcome(row, marker, size, mix)
-    if verify is not None:
-        # identity() has checked JVM options from the launch hash or recorded flags.
-        verify(row, lib, bool(failure))
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
     share = heat_share(folder, row, env) if measured else 0
+    if verify is not None and share <= heat.LIMIT and summary.read_from_disk(folder) <= summary.FROM_DISK:
+        # identity() has checked JVM options from the launch hash or recorded flags.
+        verify(row, lib, bool(failure))
     values = () if failure else figures(row, share)
     return Attempt(binary, row.get("truth"), failure, values), share
 

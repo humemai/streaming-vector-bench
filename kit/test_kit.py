@@ -1152,3 +1152,14 @@ def test_java_stats_failure_uses_launch_evidence(tmp_path):
     file.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="JVM heap"):
         paired.collect([tmp_path], {"jvector": lib}, "cohere")
+
+
+def test_direct_checks_only_counted_results(tmp_path, study):
+    disk = paired_run(tmp_path, study["a"], "write", 1, search={"over_2ms_with_major_fault": 60})
+    cold = paired_run(tmp_path, study["a"], "aging", 1)
+    verified = []
+    runs, excluded = paired.collect(
+        [tmp_path], study, "cohere", verify=lambda row, lib, failed: verified.append(row["arm"])
+    )
+    assert verified == list(runs) == [cold.name]
+    assert excluded == [(disk.name, "disk waits")]
