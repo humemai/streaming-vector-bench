@@ -408,9 +408,9 @@ def read(folder, lib, size, mix, dataset, verify=None):
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
-    if verify is not None:
-        verify(row, lib)
     failure = outcome(row, marker, size, mix)
+    if verify is not None:
+        verify(row, lib, bool(failure) and verified_launch)
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
@@ -441,6 +441,11 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None):
             try:
                 row = parse((folder / "result.jsonl").read_text())
                 if heat_share(folder, row, env) > heat.LIMIT:
+                    if size_only is not None:
+                        require(
+                            folder.name in known and known[folder.name][1] == size_only,
+                            f"{folder.name}: unexpected heat exclusion",
+                        )
                     excluded.append((folder.name, "heat above 5%"))
             except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
                 raise ValueError(f"{folder.name}: {exc}") from exc

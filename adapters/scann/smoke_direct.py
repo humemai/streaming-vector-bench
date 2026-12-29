@@ -38,19 +38,19 @@ def search(handle, query):
     return list(zip(ids, distances))
 
 
-def exercise(metric, bits):
+def exercise(metric, bits, integer=False):
     params = json.dumps({"reorder": "none", "code_bits": bits}).encode()
     handle = ct.c_void_p()
     check(LIB.bk_open(DIM, metric, params, 2, ct.byref(handle)))
     rng = random.Random(42)
     ids = (ct.c_uint64 * ROWS)(*range(ROWS))
-    data = (ct.c_float * (ROWS * DIM))(*(rng.gauss(0, 1) for _ in range(ROWS * DIM)))
+    data = (ct.c_float * (ROWS * DIM))(*(rng.randrange(128) if integer else rng.gauss(0, 1) for _ in range(ROWS * DIM)))
     check(LIB.bk_build(handle, ct.c_uint64(ROWS), ids, data), handle)
     stats(handle, bits, ROWS)
     query = (ct.c_float * DIM)(*data[:DIM])
     first = search(handle, query)
     assert first[0][0] == 0
-    if bits == 8:
+    if bits == 8 and not integer:
         # A direct AH score should differ from exact float32 on at least one query.
         assert any(search(handle, (ct.c_float * DIM)(*data[i : i + DIM]))[0][1] != 0 for i in range(0, 8 * DIM, DIM))
     check(LIB.bk_remove(handle, ct.c_uint64(0)), handle)
@@ -66,6 +66,7 @@ def exercise(metric, bits):
         check(LIB.bk_save(handle, target), handle)
         check(LIB.bk_close(handle))
         assert not (Path(tmp) / "index" / "dataset.npy").exists() or bits == 32
+        assert LIB.bk_load(target, DIM, metric, b"{}", 2, ct.byref(ct.c_void_p())) < 0
         check(LIB.bk_load(target, DIM, metric, params, 2, ct.byref(handle)))
         stats(handle, bits, ROWS)
         assert search(handle, query) == before
@@ -84,3 +85,4 @@ if __name__ == "__main__":
     for metric in (0, 1):
         for bits in (8, 16, 32):
             exercise(metric, bits)
+    exercise(0, 8, integer=True)

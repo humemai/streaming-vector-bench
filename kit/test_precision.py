@@ -121,3 +121,13 @@ def test_reject_rescoring(tmp_path, library, params, stats):
     _, _, file = candidate(tmp_path, params=params, adapter_stats_load=stats)
     with pytest.raises(ValueError):
         select(library, "sift", "100k", [(8, params, file)])
+
+
+def test_midpoint_reaches_target_after_grid_miss(tmp_path):
+    grid = list(map(float, GRID.split(",")))
+    sweep = [dict(setting=e, tune_recall=0.968 if e >= 64 else 0.96, bisect=False) for e in grid]
+    sweep.extend(
+        dict(setting=e, tune_recall=r, bisect=True) for e, r in [(56, 0.97), (52, 0.96), (54, 0.96), (55, 0.96)]
+    )
+    item = candidate(tmp_path, sweep=sweep, setting=56, effort_tune_recall=0.97, target_met=False)
+    assert select("vsag", "sift", "100k", [item])["width"] == 8

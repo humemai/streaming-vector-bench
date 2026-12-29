@@ -79,11 +79,18 @@ def choose(name, dataset, size, choices, root):
     return choices[decision["width"]], decision
 
 
-def validate_run(row, lib, dataset, selection):
+def validate_run(row, lib, dataset, selection, verified_failure=False):
     width = selection["width"]
     metric, dim = DATASETS[dataset]
     for phase in ("adapter_stats_load", "adapter_stats_end"):
-        precision.check_storage(lib.name, width, parse(lib.params), row[phase], metric, dim)
+        stats = row[phase]
+        if (
+            verified_failure
+            and lib.adapter in ("lucene", "jvector")
+            and (isinstance(stats, str) or (isinstance(stats, dict) and set(stats) == {"stats_error"}))
+        ):
+            continue
+        precision.check_storage(lib.name, width, parse(lib.params), stats, metric, dim)
     match(row["truth"], queries=selection["queries"])
     if row["mix"] == "growth":
         match(row["truth"], pool=selection["pool"])
@@ -125,10 +132,11 @@ def main():
         else:
             require(args.folders, "supply the result directories for this size only")
 
-            def verify(row, lib):
-                validate_run(row, lib, args.dataset, decisions[lib.name])
+            def verify(row, lib, verified_failure):
+                validate_run(row, lib, args.dataset, decisions[lib.name], verified_failure)
 
-            runs, excluded = paired.collect(args.folders, libs, args.dataset, size_only=args.size, verify=verify)
+            folders = dict.fromkeys(folder.resolve() for folder in args.folders)
+            runs, excluded = paired.collect(folders, libs, args.dataset, size_only=args.size, verify=verify)
             if args.action == "report":
                 paired.report(libs, runs, excluded, args.dataset, sizes=(args.size,))
             else:

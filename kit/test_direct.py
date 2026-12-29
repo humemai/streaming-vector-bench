@@ -109,3 +109,17 @@ def test_direct_forms_and_roundtrip(tmp_path):
     selected = {k: next(iter(v.values())) for k, v in sift.items()}
     settings.write_text("# direct l2 100k\n" + "\n".join(map(direct.tsv, selected.values())))
     assert paired.settings(settings) == selected
+
+
+def test_java_failure_still_counts(tmp_path):
+    _, row = record(tmp_path, "100k", 8)
+    lib = forms()["jvector"][32]
+    row["adapter_stats_load"] = {"repr": "full", "code_bits": 32}
+    row["adapter_stats_end"] = {"stats_error": "unavailable"}
+    selection = dict(width=32, queries="b" * 16, pool="a" * 16)
+    direct.validate_run(row, lib, "sift", selection, True)
+    with pytest.raises(KeyError):
+        direct.validate_run(row, lib, "sift", selection)
+    row["adapter_stats_end"]["rerank"] = "fp32"
+    with pytest.raises(KeyError):
+        direct.validate_run(row, lib, "sift", selection, True)

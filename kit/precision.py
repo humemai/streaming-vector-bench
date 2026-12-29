@@ -131,7 +131,7 @@ def tuning(row, lib):
                 else:
                     lo = mid
     require(not list(trials), "unexpected extra trials")
-    require(met == (best >= TARGET), "inconsistent target during bisection")
+    # target_met describes the grid alone. A later midpoint can improve the maximum.
     if "target_met" in row:
         match(row, target_met=met)
     if "setting" in row or "effort_tune_recall" in row:

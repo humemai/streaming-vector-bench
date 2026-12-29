@@ -77,6 +77,7 @@ struct Params {
   size_t leaves = 0, reorder_k = 0;
   int code_bits = 0;
   bool explicit_incremental = false;
+  bool tiny = false;  // Fewer than the training minimum at build, even if the collection grows later.
   double reserve = 1.25;
 };
 
@@ -202,6 +203,7 @@ std::string config_text(const bk_index* h, size_t rows) {
   std::string s = "num_neighbors: 10 distance_measure { distance_measure: \"" + measure + "\" } ";
   // Only the reordered modes may fall back to autopilot for small builds.
   const bool direct = p.reorder == "none";
+  if (p.tiny) return s + "brute_force {}";  // No codebook can be trained on a single row.
   if (direct && p.code_bits == 16) return s + "brute_force { bfloat16 { enabled: true } }";
   if (!direct && (p.leaves == 0 || rows < std::max<size_t>(p.leaves, 16))) {
     const std::string mode = p.incremental == "none" ? "NONE" : upper(p.incremental);
@@ -229,9 +231,18 @@ std::string config_text(const bk_index* h, size_t rows) {
 }
 
 // Check the effective configuration after initialization, reload, and any retrain.
+const char* storage_tag(const Params& p) {
+  if (p.reorder != "none") return "bk-scann-1";
+  if (p.code_bits == 8) return p.tiny ? "bk-tiny-08" : "bk-direct8";
+  if (p.code_bits == 32) return p.tiny ? "bk-tiny-32" : "bk-drct-32";
+  return "bk-drct-16";
+}
+
 bool matches_mode(const Params& p, const ScannConfig& c) {
   if (p.reorder != "none") return true;
   if (c.has_exact_reordering() || c.has_autopilot() || c.partitioning().has_incremental_training_config()) return false;
+  if (p.tiny)
+    return !c.has_partitioning() && !c.has_hash() && c.has_brute_force() && !c.brute_force().bfloat16().enabled() && !c.brute_force().fixed_point().enabled();
   if (p.code_bits == 16)
     return !c.has_partitioning() && !c.has_hash() && c.has_brute_force() && c.brute_force().bfloat16().enabled();
   if (!c.has_partitioning()) return false;
@@ -260,6 +271,9 @@ bool fetch_mutator(bk_index* h, std::string* why) {
 
 // trains the library on `n` prepared rows (moved in) and makes the mutator
 bool train(bk_index* h, std::vector<float>&& rows, size_t n, std::string* why) {
+  // Small API conformance cases cannot train 256 centers. Report the actual FP32
+  // scan in stats so it can never count as 8-bit evidence in the study.
+  h->prm.tiny = h->prm.reorder == "none" && ((h->prm.code_bits == 8 && n < 256) || (h->prm.code_bits == 32 && n < 10));
   ScannConfig config;
   if (!google::protobuf::TextFormat::ParseFromString(config_text(h, n), &config)) {
     *why = "the configuration does not parse";
@@ -380,7 +394,9 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   meta.read((char*)&smetric, 4);
   meta.read((char*)&built, 1);
   meta.read((char*)&n, 8);
-  if (!meta || std::strcmp(tag, "bk-scann-1") != 0 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (!meta || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  h->prm.tiny = std::strcmp(tag, "bk-tiny-08") == 0 || std::strcmp(tag, "bk-tiny-32") == 0;
+  if (std::strcmp(tag, storage_tag(h->prm)) != 0) return fail(nullptr, BK_E_ARG, "saved ScaNN mode differs");
   if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
   h->ext.resize(n);
   meta.read((char*)h->ext.data(), n * 8);
@@ -410,8 +426,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   GUARD_BEGIN
   if (n && (!ids || !vectors)) return fail(h, BK_E_ARG, "ids or vectors is NULL");
   if (h->scann) return fail(h, BK_E_STATE, "bk_build needs an empty index");
-  if (h->prm.reorder == "none" && n && (n < h->prm.leaves || (h->prm.code_bits == 8 && n < 256)))
-    return fail(h, BK_E_ARG, "direct tree needs at least one row per leaf and 256 rows for 8-bit AH");
+  if (h->prm.reorder == "none" && n && n < h->prm.leaves)
+    return fail(h, BK_E_ARG, "direct tree needs at least one row per leaf");
   std::unordered_set<uint64_t> seen;
   seen.reserve(n * 2);
   for (uint64_t i = 0; i < n; ++i)
@@ -447,7 +463,7 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (h->row.count(id)) return fail(h, BK_E_EXISTS, "id is live");
   std::string why;
   if (!h->scann) {  // built with no rows: train on the first one
-    if (h->prm.reorder == "none" && (h->prm.code_bits == 8 || h->prm.leaves > 1))
+    if (h->prm.reorder == "none" && h->prm.leaves > 1)
       return fail(h, BK_E_STATE, "direct tree needs an initial bulk build");
     if (!train(h, std::vector<float>(h->scratch), 1, &why)) return internal(h, why);
   } else {
@@ -546,9 +562,9 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   size_t partitions = 0, pre = 0;
-  int bits = 0;
+  int bits = h->prm.tiny ? 32 : h->prm.code_bits ? h->prm.code_bits : 4;
   uint64_t row_bytes = 0;
-  std::string reorder = "none";
+  std::string reorder = h->scann ? "none" : h->prm.reorder;
   if (h->scann) {
     const ScannConfig* c = h->scann->config();
     if (c->has_partitioning()) partitions = (size_t)c->partitioning().num_children();
@@ -591,7 +607,7 @@ int bk_save(bk_index* h, const char* path) {
   const uint8_t built = h->built;
   const uint64_t n = h->ext.size();
   std::ofstream meta(std::string(path) + "/meta.bin", std::ios::binary);
-  meta.write("bk-scann-1", 10);
+  meta.write(storage_tag(h->prm), 10);
   meta.write((const char*)&dim, 4);
   meta.write((const char*)&metric, 4);
   meta.write((const char*)&built, 1);
