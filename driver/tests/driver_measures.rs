@@ -114,11 +114,30 @@ fn run_with(d: &Path, so: &str, params: &str, extra: &[&str]) -> Value {
 }
 
 #[test]
+fn calibration_requires_a_key_and_value() {
+    for args in [
+        &["--calibrate-only"][..],
+        &["--no-save", "--calibrate-only"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_streaming-bench"))
+            .arg("run")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("needs a value")
+                || String::from_utf8_lossy(&out.stderr).contains("must be a key")
+        );
+    }
+}
+
+#[test]
 fn calibration_stops_after_the_tuning_sweep() {
     let d = dir("calibration");
     // Four grid settings and five bisection steps, two passes of 50 queries each.
     let so = compile(&d, &["-DSEARCH_LIMIT=900"]);
-    let r = run_with(&d, &so, r#"{"need_effort":57}"#, &["--calibrate-only"]);
+    let r = run_with(&d, &so, r#"{"need_effort":57}"#, &["--calibrate-only", "1"]);
     assert_eq!(r["kind"], "calibration");
     assert_eq!(r["setting"], 57.0);
     assert_eq!(r["effort_tune_recall"], 1.0);

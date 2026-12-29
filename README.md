@@ -123,7 +123,7 @@ I probably do not get the best out of every library: each one is used with its d
 
 ## How to run it
 
-For a precision check, add `--calibrate-only` to a driver's `run` command with a separate output file. Use the same input rows, truth, and effort grid as the planned run. The driver builds the index, measures recall on the tuning queries, writes a `kind=calibration` record with the sweep, and exits before searching held-out queries or applying writes. Keep these records separate from stream results. Use the same verified scoring binary for all measured runs.
+For a precision check, add `--calibrate-only 1` to a driver's `run` command with a separate output file. Use the same input rows, truth, and effort grid as the planned run. The driver builds the index, measures recall on the tuning queries, writes a `kind=calibration` record with the sweep, and exits before searching held-out queries or applying writes. Keep these records separate from stream results. Use the same verified scoring binary for all measured runs.
 
 You can [regenerate the tables](docs/method.md#regenerate-the-tables) from the 196 published runs with just Git and uv. To [repeat the measurements](docs/method.md#running-it), get the vectors, build the three revisions used in 26.12.0, and run both tests at both sizes. For a new adapter, see [adding a library](docs/adding-a-library.md).
 

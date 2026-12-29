@@ -263,7 +263,7 @@ def main(paths):
             lines += [json.loads(line) for line in f if line.strip()]
     beside = [r for r in lines if r.get("kind") == "beside"]
     filtered = [r for r in lines if r.get("kind") == "filtered"]
-    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered")]
+    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered", "calibration")]
     std = [r for r in lines if r["mix"] not in ("aging", "window")]
     aging = [r for r in lines if r["mix"] in ("aging", "window")]
     if std:
