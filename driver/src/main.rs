@@ -117,13 +117,21 @@ fn main() {
     if v.len() < 2 {
         die("usage: streaming-bench gen|run|beside|filtered|conformance|caps --key value ...");
     }
-    if !v.len().is_multiple_of(2) {
-        die("every --key needs a value");
+    let mut kv = Vec::new();
+    let mut args = v[2..].iter().peekable();
+    while let Some(key) = args.next() {
+        let value = if v[1] == "run"
+            && key == "--calibrate-only"
+            && args.peek().is_none_or(|next| next.starts_with("--"))
+        {
+            "1".to_string()
+        } else {
+            args.next()
+                .unwrap_or_else(|| die("every --key needs a value"))
+                .clone()
+        };
+        kv.push((key.trim_start_matches("--").to_string(), value));
     }
-    let kv = v[2..]
-        .chunks(2)
-        .map(|c| (c[0].trim_start_matches("--").to_string(), c[1].clone()))
-        .collect();
     let a = Args(kv);
     // `run` ends with 2 for an error of the setup (files, arguments, an adapter that does not open), and with 1 once the library is at work
     let run = v[1] == "run";
