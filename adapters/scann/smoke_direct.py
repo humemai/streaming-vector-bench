@@ -1,9 +1,9 @@
-"""Run after make with uv run --no-project python adapters/scann/test_direct.py."""
+"""Run after make with uv run --no-project python adapters/scann/smoke_direct.py."""
 
 import ctypes as ct
 import json
-from pathlib import Path
 import random
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 LIB = ct.CDLL(str(Path(__file__).resolve().parent / "build/libbk_scann.so"))
@@ -32,8 +32,7 @@ def search(handle, query):
     ids = (ct.c_uint64 * 10)()
     distances = (ct.c_float * 10)()
     count = ct.c_uint32()
-    check(LIB.bk_search(handle, query, 10, ct.c_double(5000), ids, distances,
-                        ct.byref(count)), handle)
+    check(LIB.bk_search(handle, query, 10, ct.c_double(5000), ids, distances, ct.byref(count)), handle)
     assert count.value == 10 and len(set(ids)) == 10
     assert list(distances) == sorted(distances)
     return list(zip(ids, distances))
@@ -53,8 +52,7 @@ def exercise(metric, bits):
     assert first[0][0] == 0
     if bits == 8:
         # A direct AH score should differ from exact float32 on at least one query.
-        assert any(search(handle, (ct.c_float * DIM)(*data[i:i + DIM]))[0][1] != 0
-                   for i in range(0, 8 * DIM, DIM))
+        assert any(search(handle, (ct.c_float * DIM)(*data[i : i + DIM]))[0][1] != 0 for i in range(0, 8 * DIM, DIM))
     check(LIB.bk_remove(handle, ct.c_uint64(0)), handle)
     assert 0 not in dict(search(handle, query))
     check(LIB.bk_add(handle, ct.c_uint64(ROWS), query), handle)
@@ -77,9 +75,11 @@ def exercise(metric, bits):
 
 
 if __name__ == "__main__":
-    for invalid in (b'{"reorder":"none","reorder_k":10}',
-                    b'{"reorder":"none","incremental":"online"}',
-                    b'{"reorder":"none","code_bits":16,"leaves":4}'):
+    for invalid in (
+        b'{"reorder":"none","reorder_k":10}',
+        b'{"reorder":"none","incremental":"online"}',
+        b'{"reorder":"none","code_bits":16,"leaves":4}',
+    ):
         assert LIB.bk_open(DIM, 0, invalid, 2, ct.byref(ct.c_void_p())) < 0
     for metric in (0, 1):
         for bits in (8, 16, 32):

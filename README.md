@@ -114,6 +114,8 @@ DiskANN3, FAISS, hnswlib, JVector, Lance, Lucene, NGT, Qdrant (Edge), RaBitQ-Lib
 
 ## How the comparison is kept fair
 
+For the [paired study](docs/paired.md#precision-and-rescoring), each library ranks candidates directly, with no second scoring pass. We select the narrowest supported representation that reaches 0.97 recall@10 on tuning queries, separately for each dataset at 100K and 1M. We keep it for both workloads and tune search effort again after every build. The published results above use the original protocol.
+
 Within a test: same rows, same stream, same pace, same kind of core, 2 CPUs and 2 threads, same recall target. Each library is built with its own default settings (the source of every value is in `kit/settings.tsv`); only the search effort is chosen, on queries that are not scored. Not everything is equal: vector forms differ, the adapters are mine, and some libraries are Java. Details: [fairness](docs/fairness.md).
 
 ## Found a mistake, or a better way to use a library?

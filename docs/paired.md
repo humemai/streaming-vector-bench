@@ -53,7 +53,19 @@ Recall checks pause the schedule. The sliding window's back-to-back delete burst
 
 ## Settings and resources
 
-Use the [Cohere settings](paired/cohere.tsv) and [SIFT settings](paired/sift.tsv) throughout both sizes. Cohere keeps the released vector forms. On SIFT we checked the supported low-precision forms on the 100K tuning queries before timing. NGT needed float16 to reach the target. ScaNN's fixed-point L2 reordering did not support mutation, so it uses bfloat16 reordering. SIFT uses the plain SVS adapter for scalar quantization. The settings files record the index parameters and effort grids.
+### Precision and rescoring
+
+A search can find candidates using short codes and then rank them again with more precise vectors. That second pass can improve recall, but it costs time and may require another copy of the vectors. The paired library comparison disables this step. Every adapter receives the same FP32 inputs within a dataset. Libraries may still retain vectors for updates, rebuilding, or persistence. Count retained storage and memory even when search never reads those copies. Database experiments document their own policies separately.
+
+1. Select precision independently for each library, dataset, and starting size. On the initial growth rows, test supported direct forms in order of 8, 16, and 32 bits per dimension. Use one fresh build per candidate and the library's fixed effort grid. Stop at the first form reaching recall@10 of at least 0.97 on the 1,000 tuning queries. Record unsupported widths separately. If none reaches the target, flag the case for review and withhold scores.
+2. Keep that representation across growth, sliding window, and all repeats. The workloads start from different rows. Tune effort on each new index against its own initial exact answers, then hold effort fixed during the stream. Report measured recall, including any later misses. Neither held-out recall nor latency selects precision.
+3. Save the settings, adapter and driver hashes, input fingerprints, sweep, and effective storage statistics. Check the configuration after loading and at the end of the run. A failed launch with no result still counts under the [failure rules](#what-counts) when the launch is verified.
+
+**Amendment after scoring began.** The [first settings for Cohere](paired/cohere.tsv) and [SIFT](paired/sift.tsv) used the same forms at both sizes. DiskANN3 on SIFT rescored scalar codes in FP16 by default. ScaNN reordered candidates in BF16 on both datasets. Under [the amendment](https://github.com/humemai/streaming-vector-bench/issues/920), use only the tuning sweep from the first valid growth attempt at a matching setting or a separate calibration run. Keep every compatible scored outcome, including failures. Archive incompatible attempts separately and run the changed configuration from scratch. Record the source of each selection and which attempts carried over.
+
+The candidate list in `kit/direct.py` uses the study's supported modes. For example, USearch skips signed 8-bit storage for squared L2, and JVector uses full vectors. ScaNN direct mode disables autopilot and reordering. Its 8-bit asymmetric hashing and FP32 modes use fixed partitions, one per 200 initial rows. Its BF16 mode scans all rows because the partitioned adapter cannot save those leaves. Report this change in algorithm alongside its width. The separate FAISS scan uses 8-bit codes.
+
+### Process limits
 
 Lucene and JVector share the same heap ceiling at each size. Leave `-Xms` unset so the JVM chooses the initial heap. Set `-Xmx` to **2 GiB at 100K and 12 GiB at 1M**, the larger of the two [previous heaps](fairness.md#what-is-not-equal) at each size. JVector previously exhausted 8 GiB at 1M. A maximum heap is a ceiling. Measure resident memory including the runtime and native allocations, and count an out-of-memory failure without raising the ceiling.
 
@@ -98,6 +110,25 @@ Use a fresh cgroup per job. Check the affinity mask, `cpu.max`, `memory.max`, an
 
 ## Reproduce the comparison
 
+Use the driver and host preparation below. For the amended study, generate **one settings file per dataset and size** before timing. The original TSV files are historical inputs. The following example lists the SIFT candidates for DiskANN3 and then replays a completed calibration from the repository root.
+
+```bash
+uv run --no-project python kit/direct.py candidates --dataset sift --size 1m --library diskann3
+uv run --no-project python kit/direct.py audit --dataset sift --size 1m --library diskann3 --evidence evidence
+```
+
+For each missing candidate, use the [calibration driver](https://github.com/humemai/streaming-vector-bench/pull/922) with `run --calibrate-only 1` and the growth run's adapter, parameters, grid, input paths, and truth. Keep the scored driver pinned separately. Save one JSON record per tested width as `evidence/<dataset>/<size>/<library>/<bits>.jsonl`. A calibration stops after tuning and cannot count as a repetition. Save all screens through the first hit. The audit rejects missing earlier widths, mismatched inputs, and unexpected rescoring. Omit `--library` to check the full set.
+
+```bash
+uv run --no-project python kit/direct.py settings --dataset sift --size 1m --evidence evidence > sift-1m.tsv
+uv run --no-project python kit/direct.py next --dataset sift --size 1m --evidence evidence scored/sift/1m
+uv run --no-project python kit/direct.py report --dataset sift --size 1m --evidence evidence scored/sift/1m
+```
+
+Start with an empty results directory for each dataset and size. Pass all compatible attempt directories for that pair to both commands. The labels from `next` are alternatives. Check active jobs before choosing one. Keep the header of each generated TSV when splitting by adapter revision. Use the direct ScaNN adapter from this revision in its own build, with its mutation and reload check (`uv run --no-project python adapters/scann/smoke_direct.py`). For the other libraries retain the original adapter revisions. Check each resulting kit with `bash sums.sh` and `sha256sum -c SHA256SUMS` before use. Run truth and keeper labels only for the size named in its header.
+
+### Common scoring driver
+
 Use the [machine and tools](method.md#machine-and-tools) from the release. The paired reporter requires CPUs `0-7` and the x86 JVM bridge options in their original order. Prepare the [Cohere files](method.md#get-the-vectors) and [convert the SIFT files](https://github.com/humemai/streaming-vector-bench#bigann-sift-with-l2). Use the same row ranges and seed 3 for both datasets. Keep the two data directories, work directories, and result trees separate. Start both workloads from scratch, including write-heavy runs from any earlier trial using separate core groups.
 
 Build one common driver with [consistent memory accounting](https://github.com/humemai/streaming-vector-bench/pull/908) and [the scheduled p99 stop](https://github.com/humemai/streaming-vector-bench/issues/914) for all six copies. Install Rust 1.101.0 with rustup. If your clone lacks the driver commit, fetch it with `git fetch origin 9dae2df157ba6e02f3f6c6ef98dccc354614b80f`. Run the Bash snippets from the repository root in the same shell.
@@ -117,6 +148,10 @@ sha256sum < "$PAIRED_DRIVER" | cut -d" " -f1 > driver.sha256
 cat driver.sha256
 )
 ```
+
+### Original setup before the amendment
+
+The six-copy recipe and `paired.py` commands below reproduce the original settings only. For direct scoring use the per-size files and `direct.py` commands above instead. The environment, resource checks, and measurement procedure apply to both.
 
 Prepare six copies of the current kit in a fresh directory. Each uses the adapters of the [corresponding release build](method.md#prepare-the-three-builds). The run log names the adapter revision. Pin the newly built driver's SHA256 in every copy. The matched kit checks the binary before generating truth, running smoke checks, or starting timed work. An older driver can accept an unfamiliar mix name and run a different workload. Use `paired-driver/driver-compiler.txt` for the common driver. The Rust version in each kit’s `machine.json` describes its adapter checkout. The earlier driver was named `churn-bench`. The two copies for each revision use separate settings so the SIFT SVS conformance check covers the binary it will run.
 
