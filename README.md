@@ -31,7 +31,7 @@ I found no other study that runs this many published libraries through the same 
 
 ## Results
 
-These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets and reports a library only after three complete runs of each workload at that size.
+These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets. Both workloads share the eight performance cores, with at most four runs in total. Each run has a two-CPU quota for the driver, library, and background threads together. See the [thread and memory controls](docs/paired.md#threads-and-memory). A library needs three complete runs of each workload at that size.
 
 One table for each size, with both tests side by side. After the load, each library gets the lowest search effort that reaches recall@10 of 0.97. That effort then stays the same, and the tables show the recall and the times that came out while the vectors changed.
 
@@ -136,6 +136,7 @@ For a local SIFT trial, use a fresh work directory on disk and keep these export
 ```bash
 export KIT_METRIC=l2 KIT_DATA="$HOME/sift-data" KIT_WORK="$HOME/sift-work" KIT_SRC="$PWD"
 export KIT_SETTINGS="$PWD/docs/paired/sift.tsv"
+export KIT_CORE_write=p KIT_CORE_aging=p
 export BK_LUCENE_JVM_OPTS="-Xmx2g -XX:ActiveProcessorCount=2 -XX:+UseG1GC"
 export BK_JVECTOR_JVM_OPTS="$BK_LUCENE_JVM_OPTS"
 uv run --no-project python -I kit/sift.py base_prefix10M.u8bin query.public.10K.u8bin "$KIT_DATA"
@@ -161,7 +162,7 @@ systemd-run --user --scope -p "AllowedCPUs=$(cat /sys/devices/cpu_core/cpus)" \
   env OUT=hnswlib-100k-write-r1 bash kit/run_ab.sh
 ```
 
-For sliding window use `cpu_atom` in place of `cpu_core`. For 1m change `-Xmx2g` to `-Xmx12g` in both JVM exports, start `keep-1m`, and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Such local trials use `core any` and are outside the paired comparison. Follow the [timing and concurrency rules](docs/method.md#run-a-label) and start labels in the printed order within each test.
+Use the same performance cores for sliding window. Count both workloads and sizes together and run at most one job per two performance cores, fewer when memory is tight. For 1m change `-Xmx2g` to `-Xmx12g` in both JVM exports, start `keep-1m`, and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Such local trials use `core any` and are outside the paired comparison. Start labels in the printed order within each test.
 
 L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Use [the paired reporter](docs/paired.md#reproduce-the-comparison) on study runs with the common Java limits and separate datasets. The `summary` step follows the [original repeat rule](docs/method.md#repeats).
 

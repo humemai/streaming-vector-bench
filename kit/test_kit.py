@@ -485,6 +485,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     count = 11 if mix == "write" else 13
     line = lib.line("100k", mix, metric, "local")
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
+    env += "core assignments: write=p aging=p\n"
     env += "cpu.max 200000 100000, memory.max 8589934592\nrows in memory at the end: yes (fixture)\n"
     (folder / "LINE").write_text(line + "\n")
     (folder / "RAN").write_text(marker + "\n")
@@ -503,6 +504,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     }  # fmt: skip
     record = row(
         arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=mix,
+        cpus_allowed="0-7", cpus_requested="0-7",
         seed=3, rate=300.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
@@ -518,6 +520,28 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     env += f"package throttled in the measured time: {heat_ms / 1000:.1f} s of 100.0 s ({heat_ms / 1000:.2f}%)\n"
     (folder / "env.txt").write_text(env)
     return folder
+
+
+@pytest.mark.parametrize("field", ["core", "assignments", "env", "cpus_allowed", "cpus_requested"])
+def test_paired_rejects_mixed_core_placement(tmp_path, study, field):
+    folder = paired_run(tmp_path, study["a"], "aging", 1)
+    if field == "core":
+        for name in ("LINE", "env.txt"):
+            file = folder / name
+            file.write_text(file.read_text().replace("core p", "core e"))
+    elif field == "assignments":
+        file = folder / "env.txt"
+        file.write_text(file.read_text().replace("aging=p", "aging=e"))
+    elif field == "env":
+        file = folder / "env.txt"
+        file.write_text(file.read_text().replace("cpus 0-7", "cpus 8-19"))
+    else:
+        file = folder / "result.jsonl"
+        row = json.loads(file.read_text())
+        row[field] = "8-19"
+        file.write_text(json.dumps(row))
+    with pytest.raises(ValueError, match=folder.name):
+        paired.collect([tmp_path], study, "cohere")
 
 
 def test_paired_needs_six_completions_and_keeps_scan_separate(tmp_path, study, capsys):

@@ -3,7 +3,8 @@
     uv run --no-project python kit/paired.py report --dataset cohere --settings SETTINGS RESULTS...
     uv run --no-project python kit/paired.py next --dataset sift --settings SETTINGS RESULTS...
 
-Use one dataset per call. Each result directory contains the original kit run folders.
+Use one dataset per call. Both datasets, sizes and workloads share four slots on CPUs 0-7.
+Each result directory contains the original kit run folders.
 Use an empty directory for a fresh study. Run next between attempts. Its labels are alternatives,
 one per pending workload. Never overlap attempts for the same dataset, library and size.
 """
@@ -22,6 +23,7 @@ import heat
 import summary
 
 DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
+CPUS = "0-7"
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 # Operation count and pool rows for seed 3, including the sliding window's blended updates.
 STREAMS = {
@@ -90,13 +92,12 @@ class Library:
         """Reproduce the exact timed LINE, including the kit's implicit defaults."""
         n = SIZES[size]
         ops = STREAMS[size, mix][0] if mix == "aging" else "default"
-        core = "e" if mix == "aging" else "p"
         gigabytes = MEMORY[size, mix]
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate 300 seed 3 threads 2 "
-            f"grid {self.grid()} core {core} memory_gb {gigabytes} rows 5000000+4800000 "
+            f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
             f"scored 3000+1000 effort 500+1000{suffix}"
         )
 
@@ -136,7 +137,12 @@ def build(folder, lib, size, mix, metric, env):
     require(re.fullmatch(r"[0-9a-f]{40}|local", commit), "invalid build commit")
     require(line == lib.line(size, mix, metric, commit), "LINE does not match the settings or protocol")
     require(f"line {line}" in env.splitlines(), "env.txt and LINE disagree")
-    require(f"label {folder.name} commit {commit} cpus " in env, "unexpected label or commit in env.txt")
+    assignments = [s for s in env.splitlines() if s.startswith("core assignments:")]
+    require(assignments == ["core assignments: write=p aging=p"], "expected performance cores for both workloads")
+    labels = [s for s in env.splitlines() if s.startswith("label ")]
+    require(
+        labels == [f"label {folder.name} commit {commit} cpus {CPUS}"], "unexpected label, commit or CPUs in env.txt"
+    )
     if "KIT_ANY_" not in env:
         limits = re.findall(r"^cpu.max (\d+) (\d+), memory.max (\d+)$", env, re.M)
         require(len(limits) == 1, "missing or ambiguous CPU and memory limits")
@@ -156,6 +162,8 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         row,
         arm=label,
         kind="core",
+        cpus_allowed=CPUS,
+        cpus_requested=CPUS,
         result_version=3,
         metric=metric,
         n=n,
@@ -485,7 +493,10 @@ def main(argv=None):
         libs = settings(args.settings)
         runs, excluded = collect(dict.fromkeys(folder.resolve() for folder in args.folders), libs, args.dataset)
         if args.action == "next":
-            print("Alternatives only. Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
+            print(
+                "At most four runs across both datasets, sizes and workloads. Labels are alternatives.", file=sys.stderr
+            )
+            print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
             for label in schedule(libs, runs):
                 print(label)
         else:
