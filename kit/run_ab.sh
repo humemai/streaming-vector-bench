@@ -54,7 +54,13 @@ esac
 declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=() HEAP_OF=()
 NAME='[a-z0-9]+(-[a-z0-9]+)*'
 LIBS=()
+direct_size=
 while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
+    if [[ "$lib" == "# direct "* ]]; then
+        [[ -z "$direct_size" && "$lib" =~ ^"# direct $METRIC "(100k|1m)$ && "${KIT_MATCHED:-0}" == 1 ]] || refuse "direct settings require the matching dataset and KIT_MATCHED=1" 2
+        direct_size="${BASH_REMATCH[1]}"
+        continue
+    fi
     case "$lib" in '' | '#'*) continue ;; esac
     [[ "$lib" =~ ^$NAME$ && "$adapter" =~ ^$NAME$ && ( "$params" == TODO || "$params" == \{*\} ) ]] || refuse "settings: bad line of '$lib' (library, adapter, JSON; one tab between)" 2
     [ -z "${ADAPTER[$lib]:-}" ] || refuse "settings: $lib is there twice" 2
@@ -80,6 +86,7 @@ params_of() { # library : with its Java heap of the size filled in
     echo "${PARAMS[$1]//HEAP_MB/$h}"
 }
 size_vars() { # size
+    [[ -z "$direct_size" || "$direct_size" == "$1" ]] || refuse "direct settings are for $direct_size" 2
     [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
     local v
     SIZE="$1"
@@ -345,10 +352,18 @@ case "$OUT" in
         done
         [ "${#bad[@]}" = 0 ] || fail "smoke: ${bad[*]}" ;;
     order)
+        small="100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging"
+        large="1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging"
+        case "$direct_size" in
+            100k) claims="$small" ;;
+            1m) claims="$large" ;;
+            *) claims="$small,$large" ;;
+        esac
         uv run --no-project python -I -B "$HERE/order.py" --heavy "$HEAVY_1m" --cpu "$CLAIM_CPU" \
-            --claims "100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging,1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging" \
+            --claims "$claims" \
             "${LIBS[@]}" | tee "$R/order.txt" ;;
     summary)
+        [[ -z "$direct_size" ]] || refuse "use kit/direct.py report with the precision evidence for $direct_size" 2
         uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
         cat "$R/tables.md" ;;
     *)

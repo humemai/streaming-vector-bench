@@ -386,7 +386,7 @@ class Attempt:
     values: tuple
 
 
-def read(folder, lib, size, mix, dataset):
+def read(folder, lib, size, mix, dataset, verify=None):
     marker = (folder / "RAN").read_text().strip()
     require(marker in ("result", *FAILURES), f"unknown RAN marker {marker!r}")
     env = (folder / "env.txt").read_text()
@@ -413,6 +413,9 @@ def read(folder, lib, size, mix, dataset):
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
     share = heat_share(folder, row, env) if measured else 0
+    if verify is not None and share <= heat.LIMIT and summary.read_from_disk(folder) <= summary.FROM_DISK:
+        # identity() has checked JVM options from the launch hash or recorded flags.
+        verify(row, lib, bool(failure))
     values = () if failure else figures(row, share)
     return Attempt(binary, row.get("truth"), failure, values), share
 
@@ -421,9 +424,14 @@ def labels(lib, size, mix):
     return [f"{lib}-{size}-{mix}-r{i}" for i in REPS]
 
 
-def collect(folders, libs, dataset):
+def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=()):
     """Validate before issuing any labels. A failed run can have an empty result file."""
-    known = {label: (lib, size, mix) for lib in libs for size, mix in STREAMS for label in labels(lib, size, mix)}
+    known = {
+        label: (lib, size, mix)
+        for lib in (*libs, *unresolved)
+        for size, mix in STREAMS
+        for label in labels(lib, size, mix)
+    }
     attempts, excluded = {}, []
     for root in folders:
         require(root.is_dir(), f"missing result directory {root}")
@@ -439,6 +447,11 @@ def collect(folders, libs, dataset):
             try:
                 row = parse((folder / "result.jsonl").read_text())
                 if heat_share(folder, row, env) > heat.LIMIT:
+                    if size_only is not None:
+                        require(
+                            folder.name in known and known[folder.name][1] == size_only,
+                            f"{folder.name}: unexpected heat exclusion",
+                        )
                     excluded.append((folder.name, "heat above 5%"))
             except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
                 raise ValueError(f"{folder.name}: {exc}") from exc
@@ -449,8 +462,12 @@ def collect(folders, libs, dataset):
                 continue
             require(folder.name in known, f"unexpected label {folder.name}")
             lib, size, mix = known[folder.name]
+            require(size_only is None or size == size_only, f"{folder.name}: wrong size for the selected settings")
+            if lib in unresolved:
+                excluded.append((folder.name, "unresolved precision"))
+                continue
             try:
-                attempt, share = read(folder, libs[lib], size, mix, dataset)
+                attempt, share = read(folder, libs[lib], size, mix, dataset, verify)
             except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
                 raise ValueError(f"{folder.name}: {exc}") from exc
             attempts[folder] = attempt, share
@@ -479,9 +496,9 @@ def collect(folders, libs, dataset):
     return runs, excluded
 
 
-def schedule(libs, runs):
+def schedule(libs, runs, sizes=SIZES):
     """Offer the first missing repetition of either workload. One failure stops the whole pair."""
-    for size in SIZES:
+    for size in sizes:
         for lib in libs:
             groups = [labels(lib, size, mix) for mix in summary.NAMES]
             if any(runs[label].failure for group in groups for label in group if label in runs):
@@ -496,7 +513,7 @@ def cell(values, digits):
     return f"{median(values):.{digits}f} ({min(values):.{digits}f} to {max(values):.{digits}f})"
 
 
-def report(libs, runs, excluded, dataset):
+def report(libs, runs, excluded, dataset, sizes=SIZES):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
     print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
@@ -519,7 +536,7 @@ def report(libs, runs, excluded, dataset):
     ]
     tables = {False: [], True: []}
     status = []
-    for size in SIZES:
+    for size in sizes:
         for lib, spec in libs.items():
             groups = [labels(lib, size, mix) for mix in summary.NAMES]
             failures = [f"{x} ({runs[x].failure})" for group in groups for x in group if x in runs and runs[x].failure]

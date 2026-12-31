@@ -9,6 +9,13 @@
 // brute force below a size bound (about 8,400 rows at 768 dimensions). Params "incremental": "online_incremental" (default), "online", "none";
 // "leaves": N replaces autopilot by a fixed tree of N partitions (for tests at small sizes).
 //
+// Direct scoring: "reorder":"none" bypasses autopilot and exact_reordering. "code_bits":8 (default) uses one
+// 256-center asymmetric hash block per dimension, with FLOAT lookups. "code_bits":32 uses float32 leaves on
+// the same partition tree. Both use a fixed tree (default n/200 leaves). ScaNN releases the input dataset,
+// and tree_x_hybrid/mutator.h requires the original rows or a reordering helper for incremental training.
+// Native mutations still work with fixed partitions. "code_bits":16 uses exhaustive bfloat16 scoring because
+// TreeXHybridSMMD::ExtractSingleMachineFactoryOptions does not merge bfloat16 leaf data for persistence.
+//
 // Effort is `leaves_to_search` (partitions searched). The number of candidates that are reordered is autopilot's (317 for k = 10); params
 // "reorder_k" overrides it. effort <= 0 is the library's default.
 //
@@ -68,6 +75,9 @@ thread_local std::string tls_error;
 struct Params {
   std::string reorder = "float32", incremental = "online_incremental";
   size_t leaves = 0, reorder_k = 0;
+  int code_bits = 0;
+  bool explicit_incremental = false;
+  bool tiny = false;  // Fewer than the training minimum at build, even if the collection grows later.
   double reserve = 1.25;
 };
 
@@ -109,11 +119,15 @@ struct Json {
         is_num = true;
       }
       if (key == "reorder") {
-        if (text != "float32" && text != "bfloat16" && text != "int8") return false;
+        if (text != "float32" && text != "bfloat16" && text != "int8" && text != "none") return false;
         out->reorder = text;
       } else if (key == "incremental") {
         if (text != "online_incremental" && text != "online" && text != "none") return false;
         out->incremental = text;
+        out->explicit_incremental = true;
+      } else if (key == "code_bits") {
+        if (!is_num || (v != 8 && v != 16 && v != 32)) return false;
+        out->code_bits = (int)v;
       } else if (key == "leaves" || key == "reorder_k") {
         if (!is_num || !(v >= 0 && v <= 1e9)) return false;
         (key == "leaves" ? out->leaves : out->reorder_k) = (size_t)v;
@@ -148,6 +162,7 @@ struct bk_index {
   std::unordered_map<uint64_t, DatapointIndex> row;
   bool built = false, broken = false;
   uint64_t retrains = 0;
+  int direct_leaves = 0;
   std::string err;
   std::vector<float> scratch;
 };
@@ -186,29 +201,64 @@ std::string config_text(const bk_index* h, size_t rows) {
   const Params& p = h->prm;
   const std::string measure = h->cosine ? "DotProductDistance" : "SquaredL2Distance";
   std::string s = "num_neighbors: 10 distance_measure { distance_measure: \"" + measure + "\" } ";
-  // a fixed tree cannot be trained on fewer rows than the 16 centers of a hashing block: autopilot (brute force at this size) then
-  if (p.leaves == 0 || rows < std::max<size_t>(p.leaves, 16)) {
+  // Only the reordered modes may fall back to autopilot for small builds.
+  const bool direct = p.reorder == "none";
+  if (p.tiny) return s + "brute_force {}";  // No codebook can be trained on a single row.
+  if (direct && p.code_bits == 16) return s + "brute_force { bfloat16 { enabled: true } }";
+  if (!direct && (p.leaves == 0 || rows < std::max<size_t>(p.leaves, 16))) {
     const std::string mode = p.incremental == "none" ? "NONE" : upper(p.incremental);
     return s + "autopilot { tree_ah { incremental_mode: " + mode + " reordering_dtype: " + upper(p.reorder) + " } }";
   }
-  // a fixed tree with the hashing and reordering of autopilot
-  const std::string n = std::to_string(p.leaves);
+  const size_t leaves = p.leaves ? p.leaves : std::max<size_t>(1, rows / 200);
+  const std::string n = std::to_string(leaves);
   s += "partitioning { num_children: " + n + " min_cluster_size: 10 max_clustering_iterations: 10 "
        "single_machine_center_initialization: RANDOM_INITIALIZATION partitioning_distance { distance_measure: \"SquaredL2Distance\" } "
        "query_spilling { spilling_type: FIXED_NUMBER_OF_CENTERS max_spill_centers: " + n + " } expected_sample_size: 100000 "
        "query_tokenization_distance_override { distance_measure: \"" + measure + "\" } partitioning_type: GENERIC query_tokenization_type: FLOAT ";
   if (p.incremental != "none") s += "incremental_training_config { fraction: 0.5 } ";
-  s += "} hash { asymmetric_hash { quantization_distance { distance_measure: \"SquaredL2Distance\" } num_clusters_per_block: 16 "
-       "max_clustering_iterations: 10 lookup_type: INT8_LUT16 expected_sample_size: 100000 projection { input_dim: " + std::to_string(h->dim) +
-       " projection_type: CHUNK num_blocks: " + std::to_string(h->dim / 2) + " num_dims_per_block: 2 } ";
+  if (direct && p.code_bits == 32) return s + "} brute_force {}";
+  s += "} hash { asymmetric_hash { quantization_distance { distance_measure: \"SquaredL2Distance\" } ";
+  s += direct ? "num_clusters_per_block: 256 lookup_type: FLOAT " : "num_clusters_per_block: 16 lookup_type: INT8_LUT16 ";
+  const int block = direct ? 1 : 2;
+  s += "max_clustering_iterations: 10 expected_sample_size: 100000 projection { input_dim: " + std::to_string(h->dim) +
+       " projection_type: CHUNK num_blocks: " + std::to_string(h->dim / block) + " num_dims_per_block: " + std::to_string(block) + " } ";
   if (h->cosine) s += "use_residual_quantization: true noise_shaping_threshold: 0.2 ";
+  if (direct) return s + "} }";
   s += "} } exact_reordering { approx_num_neighbors: 317 ";
   if (p.reorder == "int8") s += "fixed_point { enabled: true } ";
   if (p.reorder == "bfloat16") s += "bfloat16 { enabled: true } ";
   return s + "}";
 }
 
+// Check the effective configuration after initialization, reload, and any retrain.
+const char* storage_tag(const Params& p) {
+  if (p.reorder != "none") return "bk-scann-1";
+  if (p.code_bits == 8) return p.tiny ? "bk-tiny-08" : "bk-direct8";
+  if (p.code_bits == 32) return p.tiny ? "bk-tiny-32" : "bk-drct-32";
+  return "bk-drct-16";
+}
+
+bool matches_mode(const Params& p, const ScannConfig& c) {
+  if (p.reorder != "none") return true;
+  if (c.has_exact_reordering() || c.has_autopilot() || c.partitioning().has_incremental_training_config()) return false;
+  if (p.tiny)
+    return !c.has_partitioning() && !c.has_hash() && c.has_brute_force() && !c.brute_force().bfloat16().enabled() && !c.brute_force().fixed_point().enabled();
+  if (p.code_bits == 16)
+    return !c.has_partitioning() && !c.has_hash() && c.has_brute_force() && c.brute_force().bfloat16().enabled();
+  if (!c.has_partitioning()) return false;
+  if (p.code_bits == 32)
+    return !c.has_hash() && c.has_brute_force() && !c.brute_force().bfloat16().enabled() && !c.brute_force().fixed_point().enabled();
+  const auto& ah = c.hash().asymmetric_hash();
+  return c.has_hash() && !c.has_brute_force() && ah.num_clusters_per_block() == 256 && ah.projection().num_dims_per_block() == 1;
+}
+
 bool fetch_mutator(bk_index* h, std::string* why) {
+  const ScannConfig& c = *h->scann->config();
+  if (!matches_mode(h->prm, c)) {
+    *why = "unexpected scoring configuration";
+    return false;
+  }
+  if (h->prm.reorder == "none" && c.has_partitioning()) h->direct_leaves = c.partitioning().num_children();
   auto m = h->scann->GetMutator();
   if (!m.ok()) {
     *why = std::string(m.status().message());
@@ -221,6 +271,9 @@ bool fetch_mutator(bk_index* h, std::string* why) {
 
 // trains the library on `n` prepared rows (moved in) and makes the mutator
 bool train(bk_index* h, std::vector<float>&& rows, size_t n, std::string* why) {
+  // Small API conformance cases cannot train 256 centers. Report the actual FP32
+  // scan in stats so it can never count as 8-bit evidence in the study.
+  h->prm.tiny = h->prm.reorder == "none" && ((h->prm.code_bits == 8 && n < 256) || (h->prm.code_bits == 32 && n < 10));
   ScannConfig config;
   if (!google::protobuf::TextFormat::ParseFromString(config_text(h, n), &config)) {
     *why = "the configuration does not parse";
@@ -247,6 +300,10 @@ bool maintain_now(bk_index* h, std::string* why) {
     return false;
   }
   if (!m.value().has_value()) return true;
+  if (h->prm.reorder == "none") {
+    *why = "unexpected retrain request from a direct index";
+    return false;
+  }
   auto r = h->scann->RetrainAndReindex("");
   if (!r.ok()) {
     *why = "RetrainAndReindex: " + std::string(r.status().message());
@@ -274,7 +331,17 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, std::un
     Json j{params, params + std::strlen(params)};
     if (!j.parse(&h->prm)) return fail(nullptr, BK_E_ARG, "params is not a JSON object with valid values");
   }
-  if (h->prm.leaves && dim % 2) return fail(nullptr, BK_E_ARG, "a fixed tree needs an even dimension");
+  Params& p = h->prm;
+  if (p.reorder == "none") {
+    if (p.reorder_k || (p.explicit_incremental && p.incremental != "none"))
+      return fail(nullptr, BK_E_ARG, "direct scoring requires no reorder_k or incremental training");
+    p.incremental = "none";
+    if (!p.code_bits) p.code_bits = 8;
+    if (p.code_bits == 16 && p.leaves) return fail(nullptr, BK_E_ARG, "bfloat16 direct scoring is exhaustive");
+  } else {
+    if (p.code_bits) return fail(nullptr, BK_E_ARG, "code_bits requires reorder none");
+    if (p.leaves && dim % 2) return fail(nullptr, BK_E_ARG, "a fixed tree needs an even dimension");
+  }
   h->pool = research_scann::StartThreadPool("bk_scann", (ssize_t)threads - 1);
   h->scratch.resize(dim);
   *out = std::move(h);
@@ -289,8 +356,8 @@ uint32_t bk_abi_version(void) { return BK_ABI_VERSION; }
 
 const char* bk_capabilities(void) {
   return "{\"name\":\"scann\",\"version\":\"1.4.2+\",\"commit\":\"" SCANN_COMMIT "\",\"license\":\"Apache-2.0\",\"language\":\"c++\","
-         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4],\"code_note\":\"asymmetric hashing, 4 bits per 2 dimensions, in a partition tree\","
-         "\"rerank\":\"float32 in ram (params reorder: bfloat16 or int8)\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
+         "\"metrics\":[\"l2\",\"cosine\"],\"code_widths\":[4,8,16,32],\"code_note\":\"reordered: AH 4 bits per 2 dimensions. Direct: AH 8 bits per dimension or float32 tree, bfloat16 exhaustive\","
+         "\"rerank\":\"float32 in ram (params reorder: bfloat16, int8 or none)\",\"vectors\":\"ram\",\"borrows_vectors\":false,"
          "\"native_update\":true,\"native_delete\":true,"
          "\"delete_note\":\"the row is removed at once, the last row moves into its place; partitions are reassigned, split and shrunk inline by IncrementalMaintenance after each write\","
          "\"filters\":true,\"add_before_build\":false,\"maintain\":false,\"maintain_concurrent\":false,\"persist\":true,"
@@ -327,7 +394,12 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   meta.read((char*)&smetric, 4);
   meta.read((char*)&built, 1);
   meta.read((char*)&n, 8);
-  if (!meta || std::strcmp(tag, "bk-scann-1") != 0 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (!meta || built > 1 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (std::strcmp(tag, "bk-scann-1") && std::strcmp(tag, "bk-drct-16") && std::strcmp(tag, "bk-drct-32") &&
+      std::strcmp(tag, "bk-direct8") && std::strcmp(tag, "bk-tiny-08") && std::strcmp(tag, "bk-tiny-32"))
+    return fail(nullptr, BK_E_IO, "invalid ScaNN metadata tag");
+  h->prm.tiny = std::strcmp(tag, "bk-tiny-08") == 0 || std::strcmp(tag, "bk-tiny-32") == 0;
+  if (std::strcmp(tag, storage_tag(h->prm)) != 0) return fail(nullptr, BK_E_ARG, "saved ScaNN mode differs");
   if (sdim != dim || smetric != metric) return fail(nullptr, BK_E_ARG, "the saved index has another dimension or metric");
   h->ext.resize(n);
   meta.read((char*)h->ext.data(), n * 8);
@@ -337,6 +409,8 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   if (n) {
     auto artifacts = ScannInterface::LoadArtifacts(std::string(path));
     if (!artifacts.ok()) return fail(nullptr, BK_E_IO, "scann load: " + std::string(artifacts.status().message()));
+    if (!matches_mode(h->prm, std::get<0>(artifacts.value())))
+      return fail(nullptr, BK_E_ARG, "saved index has a different scoring configuration");
     std::get<2>(artifacts.value()).parallelization_pool = h->pool;
     h->scann = std::make_unique<ScannInterface>();
     const auto st = h->scann->Initialize(std::move(artifacts.value()));
@@ -355,6 +429,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
   GUARD_BEGIN
   if (n && (!ids || !vectors)) return fail(h, BK_E_ARG, "ids or vectors is NULL");
   if (h->scann) return fail(h, BK_E_STATE, "bk_build needs an empty index");
+  if (h->prm.reorder == "none" && n && n < h->prm.leaves)
+    return fail(h, BK_E_ARG, "direct tree needs at least one row per leaf");
   std::unordered_set<uint64_t> seen;
   seen.reserve(n * 2);
   for (uint64_t i = 0; i < n; ++i)
@@ -390,6 +466,8 @@ int bk_add(bk_index* h, uint64_t id, const float* vector) {
   if (h->row.count(id)) return fail(h, BK_E_EXISTS, "id is live");
   std::string why;
   if (!h->scann) {  // built with no rows: train on the first one
+    if (h->prm.reorder == "none" && h->prm.leaves > 1)
+      return fail(h, BK_E_STATE, "direct tree needs an initial bulk build");
     if (!train(h, std::vector<float>(h->scratch), 1, &why)) return internal(h, why);
   } else {
     const DatapointPtr<float> dptr = research_scann::MakeDatapointPtr<float>(h->scratch.data(), h->dim);
@@ -454,7 +532,11 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   *out_n = 0;
   if (h->ext.empty()) return BK_OK;
   const int final_nn = (int)std::min<size_t>(k, h->ext.size());
-  const int leaves = effort > 0 ? (int)std::min(effort, 1e9) : -1;
+  int leaves = effort > 0 ? (int)std::min(effort, 1e9) : -1;
+  if (h->prm.reorder == "none") {
+    if (h->direct_leaves == 0) leaves = -1;
+    else if (leaves > 0) leaves = std::min(leaves, h->direct_leaves);
+  }
   int pre = h->prm.reorder_k ? (int)h->prm.reorder_k : -1;
   if (pre > 0) pre = std::max(pre, final_nn);
   research_scann::NNResultsVector res;
@@ -483,18 +565,31 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
   if (!h) return fail(nullptr, BK_E_ARG, "handle is NULL");
   GUARD_BEGIN
   size_t partitions = 0, pre = 0;
+  int bits = h->prm.tiny ? 32 : h->prm.code_bits ? h->prm.code_bits : 4;
+  uint64_t row_bytes = 0;
+  std::string reorder = h->scann ? "none" : h->prm.reorder;
   if (h->scann) {
     const ScannConfig* c = h->scann->config();
     if (c->has_partitioning()) partitions = (size_t)c->partitioning().num_children();
-    if (c->has_exact_reordering()) pre = (size_t)c->exact_reordering().approx_num_neighbors();
+    if (c->has_exact_reordering()) {
+      pre = (size_t)c->exact_reordering().approx_num_neighbors();
+      const auto& r = c->exact_reordering();
+      reorder = r.fixed_point().enabled() ? "int8" : r.bfloat16().enabled() ? "bfloat16" : "float32";
+      row_bytes = (reorder == "int8" ? 1ull : reorder == "bfloat16" ? 2ull : 4ull) * h->dim;
+    }
+    if (c->has_hash()) {
+      bits = c->hash().asymmetric_hash().num_clusters_per_block() == 256 ? 8 : 4;
+      row_bytes += bits == 8 ? h->dim : (h->dim + 3) / 4;
+    } else {
+      bits = c->brute_force().bfloat16().enabled() ? 16 : 32;
+      row_bytes = (bits / 8ull) * h->dim;
+    }
   }
   const uint64_t n = h->ext.size();
-  // without partitions autopilot is on exact brute force, on float32 rows whatever `reorder` says
-  const uint64_t full = partitions == 0 ? 4ull * h->dim : h->prm.reorder == "int8" ? h->dim : h->prm.reorder == "bfloat16" ? 2ull * h->dim : 4ull * h->dim;
-  // an estimate: the reordering vectors and the 4-bit codes of the rows (autopilot keeps float32 rows also for int8 training inputs)
-  const std::string s = "{\"code_bits\":4,\"live\":" + std::to_string(n) + ",\"partitions\":" + std::to_string(partitions) +
-                        ",\"reorder\":\"" + h->prm.reorder + "\",\"reorder_candidates\":" + std::to_string(pre) +
-                        ",\"retrains\":" + std::to_string(h->retrains) + ",\"bytes_held\":" + std::to_string(n * (full + h->dim / 4)) +
+  // Logical row payload only, excluding capacity, partition metadata, codebooks and ID maps.
+  const std::string s = "{\"code_bits\":" + std::to_string(bits) + ",\"live\":" + std::to_string(n) + ",\"partitions\":" + std::to_string(partitions) +
+                        ",\"reorder\":\"" + reorder + "\",\"reorder_candidates\":" + std::to_string(pre) +
+                        ",\"retrains\":" + std::to_string(h->retrains) + ",\"bytes_held\":" + std::to_string(n * row_bytes) +
                         ",\"threads_build\":" + std::to_string(h->threads) + "}";
   if (needed) *needed = s.size() + 1;
   if (!buf || cap < s.size() + 1) return fail(h, BK_E_ARG, "stats buffer too small");
@@ -509,13 +604,16 @@ int bk_save(bk_index* h, const char* path) {
   GUARD_BEGIN
   if (h->broken) return fail(h, BK_E_STATE, "the index failed earlier");
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
+  // ScaNN writes an index without rows but cannot load it, and dropping its trained partitions and codebook would change the scoring mode.
+  if (h->scann && h->ext.empty() && h->prm.reorder == "none")
+    return fail(h, BK_E_STATE, "a direct index without rows cannot be saved: add a row first");
   if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
   const uint32_t dim = h->dim;
   const int32_t metric = h->metric;
   const uint8_t built = h->built;
   const uint64_t n = h->ext.size();
   std::ofstream meta(std::string(path) + "/meta.bin", std::ios::binary);
-  meta.write("bk-scann-1", 10);
+  meta.write(storage_tag(h->prm), 10);
   meta.write((const char*)&dim, 4);
   meta.write((const char*)&metric, 4);
   meta.write((const char*)&built, 1);

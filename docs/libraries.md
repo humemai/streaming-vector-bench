@@ -1,6 +1,6 @@
 # Libraries
 
-The version pins are in each adapter's `PIN` file or `Cargo.toml`. Settings and their sources are in `kit/settings.tsv`.
+The table describes release 26.12.0. See `kit/settings.tsv` for its settings and each adapter's `PIN` or `Cargo.toml` for versions. The [paired study](paired.md#precision-and-rescoring) selects precision separately for each dataset and size.
 
 | Library | Version | Vector form | Add | Update | Delete | Clean-up |
 | --- | --- | --- | --- | --- | --- | --- |
