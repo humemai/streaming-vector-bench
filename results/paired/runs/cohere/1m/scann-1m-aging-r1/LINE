@@ -1,0 +1,1 @@
+scann {"reorder":"none","code_bits":8} adapter scann commit c7e4e63c4d2c5a25e5f3ad51ebb955de38b3905f size 1m n 1000000 ops 3333280 settle 233934 rate 500 seed 3 threads 2 grid 1,2,4,8,12,16,24,32,48,64,96,128,192,256,384,512,768,1024,2048,5000 core p memory_gb 22 rows 5000000+4800000 scored 3000+1000 effort 500+1000 search_p99_limit_us 100000 max_lag_s none mix window

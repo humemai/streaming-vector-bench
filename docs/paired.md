@@ -1,5 +1,7 @@
 # Cohere and SIFT under the same load
 
+[Results](../results/paired/README.md)
+
 [Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) compares libraries at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. Compare libraries within each dataset, size, and workload. Both the data and the distance function change between datasets.
 
 The [26.12.0 measurements](method.md) belong to a separate Cohere study. Exclude release runs and pilots from this comparison.
