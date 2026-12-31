@@ -603,10 +603,10 @@ int bk_save(bk_index* h, const char* path) {
   if (!path) return fail(h, BK_E_ARG, "path is NULL");
   GUARD_BEGIN
   if (h->broken) return fail(h, BK_E_STATE, "the index failed earlier");
+  if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   // ScaNN writes an index without rows but cannot load it, and dropping its trained partitions and codebook would change the scoring mode.
   if (h->scann && h->ext.empty() && h->prm.reorder == "none")
     return fail(h, BK_E_STATE, "a direct index without rows cannot be saved: add a row first");
-  if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
   const uint32_t dim = h->dim;
   const int32_t metric = h->metric;

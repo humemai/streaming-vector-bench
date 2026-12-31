@@ -33,6 +33,7 @@ def found(handle, query):
     distances = (ct.c_float * 10)()
     count = ct.c_uint32()
     check(LIB.bk_search(handle, query, 10, ct.c_double(5000), ids, distances, ct.byref(count)), handle)
+    assert count.value <= len(ids)
     return list(zip(ids, distances))[: count.value]
 
 
