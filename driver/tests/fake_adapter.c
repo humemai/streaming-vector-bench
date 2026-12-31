@@ -164,6 +164,10 @@ int bk_remove(bk_index* h, uint64_t id) {
     return BK_OK;
 }
 int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* ids, float* dist, uint32_t* n) {
+#ifdef SEARCH_LIMIT
+    static unsigned calls;
+    if (++calls > SEARCH_LIMIT) return BK_E_INTERNAL;
+#endif
     if (h->pool_search) { /* the search's work is on another thread than the caller's */
         pthread_t t;
         if (pthread_create(&t, NULL, burn_on_a_thread, &h->search_us) != 0) return BK_E_INTERNAL;
