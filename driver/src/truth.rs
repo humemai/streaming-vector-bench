@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use vector_stream::Res;
-use vector_stream::aging::{Aging, AgingSpec};
+use vector_stream::aging::{Aging, AgingPlan, AgingSpec};
 use vector_stream::data::{Bin, K, Op, Workload, check_ops, dot, exact, read_queries};
 
 const MAGIC: &[u8; 4] = b"BKT2";
@@ -57,22 +57,27 @@ impl Shape {
 }
 
 impl Stream {
-    pub fn aging(&self) -> Option<AgingSpec> {
-        (self.mix == "aging").then_some(AgingSpec {
+    pub fn aging(&self) -> Option<AgingPlan> {
+        let spec = AgingSpec {
             n: self.n,
             ops: self.ops,
             settle_ops: self.settle_ops,
             seed: self.seed,
-        })
+        };
+        AgingPlan::for_mix(spec, &self.mix)
     }
-    /// The least share of dead rows the write stream has to reach (`--min-dead-share`, 0.25 for `write`, 0 for the others).
+    /// The least share of dead rows the stream has to reach (0.25 for `write` and `growth`, 0 for the others).
     pub fn min_dead_share(a: &Args, mix: &str) -> f64 {
         a.num(
             "min-dead-share",
-            Some(if mix == "write" { 0.25 } else { 0.0 }),
+            Some(if matches!(mix, "write" | "growth") {
+                0.25
+            } else {
+                0.0
+            }),
         )
     }
-    /// The stream of the arguments. Without `--ops` the write stream takes the fewest operations (a multiple of 10) that reach the dead share;
+    /// The stream of the arguments. Without `--ops` write and growth take the fewest operations (a multiple of 10) that reach the dead share;
     /// with fewer than that it is refused, at every size.
     pub fn from_args(a: &Args, mix: &str) -> Res<Stream> {
         let n: usize = a.num("n", None);
@@ -87,20 +92,24 @@ impl Stream {
             mix: mix.to_string(),
             // `run` does not take --settle-ops: the truth file it was given says it
             settle_ops: match (a.get("settle-ops"), a.get("truth")) {
-                (None, Some(t)) if mix == "aging" => settle_ops(&t)?,
+                (None, Some(t)) if matches!(mix, "aging" | "window") => settle_ops(&t)?,
                 _ => a.num("settle-ops", Some(18_000)),
             },
         };
         s.ops = match a.get("ops") {
             Some(_) => a.num("ops", None),
-            None if mix == "write" && min > 0.0 => s.ops_for(min).ok_or_else(|| {
-                format!("--min-dead-share {min}: the stream does not reach it; use a lower share")
-            })?,
+            None if matches!(mix, "write" | "growth") && min > 0.0 => {
+                s.ops_for(min).ok_or_else(|| {
+                    format!(
+                        "--min-dead-share {min}: the stream does not reach it; use a lower share"
+                    )
+                })?
+            }
             None => return Err("--ops is required".into()),
         };
         check_ops(s.ops)?;
-        if let Some(spec) = s.aging() {
-            spec.validate()?;
+        if let Some(plan) = s.aging() {
+            plan.spec.validate()?;
         } else if min > 0.0 {
             let share = s.shape().dead_share(n);
             if share < min {
@@ -281,17 +290,17 @@ pub fn header(
         .into());
     }
     if s.aging().is_some() && held != r.first_row + shape.rows {
-        return Err(format!("{pool} holds {held} rows, the aging stream needs {} (made by `aging-pool` for the same --n, --ops, --seed)", shape.rows).into());
+        return Err(format!("{pool} holds {held} rows, the {} stream needs {} (made by `aging-pool` for the same --mix, --n, --ops, --seed)", s.mix, shape.rows).into());
     }
     let q_held = pool_rows_in_file(queries, dim)?;
     if q_held < QUERY_ROWS {
         return Err(format!("{queries}: {q_held} queries, {QUERY_ROWS} are needed").into());
     }
     let first = r.first_row;
-    let checkpoints = 1 + s.aging().map_or(10, |spec| spec.checkpoints().len());
+    let checkpoints = 1 + s.aging().map_or(10, |plan| plan.spec.checkpoints().len());
     Ok(json!({
         "version": VERSION, "n": s.n, "ops": s.ops, "seed": s.seed, "mix": s.mix, "metric": metric, "dim": dim, "k": K,
-        "settle_ops": s.aging().map(|spec| spec.settle_ops), "checkpoints": checkpoints,
+        "settle_ops": s.aging().map(|plan| plan.spec.settle_ops), "checkpoints": checkpoints,
         "first_row": first, "rows": shape.rows,
         "first_scored_query": r.first_scored, "scored_queries": r.scored, "first_tune_query": r.first_tune, "tune_queries": r.tune,
         "stream_queries": "neither scored nor tuned on",
@@ -493,7 +502,7 @@ pub fn write(
     if let Some(spec) = s.aging() {
         let mut w = Aging::new(spec, Aging::layout(spec).ordered);
         answers(&w.map, "load")?;
-        let cks = spec.checkpoints();
+        let cks = spec.spec.checkpoints();
         let mut next = 0;
         for i in 1..=s.ops {
             w.next_op();
@@ -602,6 +611,24 @@ mod tests {
         )
     }
 
+    #[test]
+    fn growth_reaches_the_dead_share_at_the_first_eligible_tenth() {
+        let a = args(&[("n", "10000"), ("seed", "3")]);
+        let mut s = Stream::from_args(&a, "growth").unwrap();
+        assert_eq!(s.ops, 9900);
+        let shape = s.shape();
+        assert_eq!(
+            (shape.adds, shape.updates, shape.deletes),
+            (3975, 2006, 1991)
+        );
+        assert_eq!(shape.rows, 15981);
+        assert!(shape.dead_share(s.n) >= 0.25);
+        s.ops -= 10;
+        assert!(s.shape().dead_share(s.n) < 0.25);
+        let short = args(&[("n", "10000"), ("seed", "3"), ("ops", "9890")]);
+        assert!(Stream::from_args(&short, "growth").is_err());
+    }
+
     /// The write stream reaches the dead share at its default length, a shorter one is refused, and `--min-dead-share 0` allows it.
     #[test]
     fn the_write_stream_is_long_enough_to_clean_up() {
@@ -674,6 +701,7 @@ mod tests {
             ("ops", of(&[("ops", "1010")], "write", "pool.bin")),
             ("seed", of(&[("seed", "2")], "write", "pool.bin")),
             ("mix", of(&[], "read", "pool.bin")),
+            ("growth", of(&[], "growth", "pool.bin")),
             ("first_row", of(&[("first-row", "10")], "write", "pool.bin")),
             (
                 "first_scored_query",

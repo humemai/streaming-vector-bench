@@ -1,7 +1,7 @@
 """Prints the result lines of `streaming-bench run` as markdown tables: uv run --no-project python -I summarize.py results.jsonl [...]
 
-One table for the streams `write` and `read`, and a second one for the `aging` workload (recall at the start, at the end, right after the burst
-and a minute later, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `streaming-bench beside` have a
+One table for the standard streams, and an extra one for the `aging` and `window` workloads (recall at the start, at the end, right after the burst
+and after settling, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `streaming-bench beside` have a
 table of their own, and lines of `streaming-bench filtered` another, with one row for each size of user.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
 A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
@@ -57,6 +57,13 @@ def size_end(r):
     return f"{r['size_end'] / 1e6:.0f}"
 
 
+def verdict(r):
+    result = "yes" if r["meets_limits"] else "no"
+    if "search_p99_limit_us" in r:
+        return f"{result} (search p99 limit {r['search_p99_limit_us']} µs)"
+    return result
+
+
 def row(r):
     s = r["search"]
     slow = max(r[k]["sched_max_us"] for k in ("search", "add", "update", "delete") if r[k]["n"])
@@ -78,7 +85,7 @@ def row(r):
         full_vectors(r),
         written(r),
         f"{r['violations_deleted_returned']} / {r['probe_not_found']} of {r['probe_checked']}",
-        "yes" if r["meets_limits"] else "no",
+        verdict(r),
     ]
 
 
@@ -115,6 +122,7 @@ def aging_row(r):
     fc = a.get("fresh_control")
     return [
         r["arm"],
+        r["mix"],
         str(r["n"]),
         f"{a['renewals']:.2f}",
         f3(fc["aged_recall"]) if fc else "-",
@@ -131,12 +139,13 @@ def aging_row(r):
         f"{g['rss_anon_kib_start'] / 1024:.0f}, {g['rss_anon_kib_last_checkpoint'] / 1024:.0f}, {g['rss_anon_kib_after_maintenance_stopped'] / 1024:.0f}",
         f"{g['size_after_load'] / 1e6:.0f} to {g['size_end'] / 1e6:.0f}",
         f"{g['peak_stream_total_kib'] / 1024:.0f}",
-        "yes" if r["meets_limits"] else "no",
+        verdict(r),
     ]
 
 
 AGING_HEAD = [
     "adapter",
+    "mix",
     "n",
     "renewals",
     "aged recall at the end",
@@ -147,7 +156,7 @@ AGING_HEAD = [
     "recall end",
     "lowest recall (where)",
     "after the burst",
-    "a minute later",
+    "settled",
     "slope per renewal (secondary: mixes age with the difficulty of the data)",
     "burst: total s / p99 ms / max ms",
     "anon MB: start, last checkpoint, after maintenance stopped",
@@ -254,9 +263,9 @@ def main(paths):
             lines += [json.loads(line) for line in f if line.strip()]
     beside = [r for r in lines if r.get("kind") == "beside"]
     filtered = [r for r in lines if r.get("kind") == "filtered"]
-    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered")]
-    std = [r for r in lines if r["mix"] != "aging"]
-    aging = [r for r in lines if r["mix"] == "aging"]
+    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered", "calibration")]
+    std = [r for r in lines if r["mix"] not in ("aging", "window")]
+    aging = [r for r in lines if r["mix"] in ("aging", "window")]
     if std:
         table(HEAD, [row(r) for r in std])
     if std and aging:
