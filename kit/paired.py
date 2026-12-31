@@ -4,8 +4,9 @@
     uv run --no-project python kit/paired.py next --dataset sift --settings SETTINGS RESULTS...
 
 Use one dataset per call. Each run uses 500 mixed operations/s and a two-CPU quota on
-performance cores 0-7. Run one size at a time across both datasets and workloads.
-Adapt concurrency to measured contention and RAM, up to 12 runs at 100k or 8 at 1m.
+performance cores 0-7. Finish 100K before starting 1M. Across both datasets and workloads,
+use at most four concurrent jobs, subject to RAM and controller limits. Before scoring each
+size, compare solo and four-job controls. Record actual overlap and slowdown separately.
 Each result directory contains the original kit run folders.
 Use an empty directory for a fresh study. Run next between attempts. Its labels are alternatives,
 one per pending workload. Never overlap attempts for the same dataset, library and size.
@@ -27,16 +28,25 @@ import summary
 DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
 CPUS = "0-7"
 RATE = 500
+SEARCH_P99_LIMIT_US = 100_000
 SIZES = {"100k": 100_000, "1m": 1_000_000}
-# Operation count and pool rows for seed 3, including the sliding window's blended updates.
+MIX = {"write": "growth", "aging": "window"}
+# Operations, pool rows (including blended updates), and searches for seed 3.
 STREAMS = {
-    ("100k", "write"): (93_700, 166_765),
-    ("100k", "aging"): (810_000, 474_892),
-    ("1m", "write"): (939_920, 1_669_009),
-    ("1m", "aging"): (1_500_000, 1_694_933),
+    ("100k", "write"): (100_110, 160_153, 19_987),
+    ("100k", "aging"): (332_910, 333_127, 66_339),
+    ("1m", "write"): (999_380, 1_600_010, 198_973),
+    ("1m", "aging"): (3_333_280, 3_333_871, 666_343),
 }
-SETTLE = {"100k": 18_000, "1m": 65_000}
-MEMORY = {("100k", "write"): 8, ("100k", "aging"): 8, ("1m", "write"): 20, ("1m", "aging"): 22}
+# Adds, updates, and deletes including the burst.
+WRITES = {
+    ("100k", "write"): (40_083, 20_070, 19_970),
+    ("100k", "aging"): (100_005, 66_561, 100_005),
+    ("1m", "write"): (400_402, 199_608, 200_397),
+    ("1m", "aging"): (1_000_001, 666_935, 1_000_001),
+}
+SETTLE = {"100k": 23_078, "1m": 233_934}
+MEMORY = {"100k": 8, "1m": 22}
 GRID = "10,16,20,24,32,40,48,64,80,96,120,160,192,240,320,384,480,640,800,1000,1500,2000"
 REPS = range(1, 4)
 FAILURES = ("program failed", "killed by the memory limit", "a deleted row came back")
@@ -92,16 +102,16 @@ class Library:
         return self.flags.get("grid", GRID).replace(":", ",")
 
     def line(self, size, mix, metric, commit):
-        """Reproduce the exact timed LINE, including the kit's implicit defaults."""
+        """Reproduce the exact timed LINE for the matched study."""
         n = SIZES[size]
-        ops = STREAMS[size, mix][0] if mix == "aging" else "default"
-        gigabytes = MEMORY[size, mix]
+        ops = STREAMS[size, mix][0]
+        gigabytes = MEMORY[size]
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000{suffix}"
+            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
         )
 
 
@@ -151,7 +161,7 @@ def build(folder, lib, size, mix, metric, env):
         require(len(limits) == 1, "missing or ambiguous CPU and memory limits")
         quota, period, memory = map(int, limits[0])
         require(period > 0 and quota == 2 * period, "unexpected CPU quota")
-        require(memory == MEMORY[size, mix] * 2**30, "unexpected memory limit")
+        require(memory == MEMORY[size] * 2**30, "unexpected memory limit")
     hashes = re.findall(r"^([0-9a-f]{64})  -$", env, re.M)
     require(len(hashes) == 2, "expected driver and adapter SHA256 in env.txt")
     return commit, *hashes
@@ -160,7 +170,7 @@ def build(folder, lib, size, mix, metric, env):
 def identity(row, label, lib, size, mix, dataset, verified_launch):
     metric, dim = DATASETS[dataset]
     n = SIZES[size]
-    ops, rows = STREAMS[size, mix]
+    ops, rows, searches = STREAMS[size, mix]
     match(
         row,
         arm=label,
@@ -171,14 +181,17 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         metric=metric,
         n=n,
         ops=ops,
-        mix=mix,
+        mix=MIX[mix],
         seed=3,
         rate=float(RATE),
+        search_p99_limit_us=SEARCH_P99_LIMIT_US,
+        planned_searches=searches,
         threads=2,
         target=0.97,
         tune_queries=1000,
         tune_truth_from_file=True,
     )
+    require(row["max_lag_s"] is None, "unexpected per-operation delay limit")
     adapter = {"qdrant": "qdrant-edge", "rabitq": "rabitqlib"}.get(lib.adapter, lib.adapter)
     if lib.adapter == "svs" and lib.flags.get("so") == "libbk_svs_plain.so":
         adapter = "svs-plain"
@@ -216,6 +229,8 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
             "-XX:+UseG1GC",
         ]
         require(all(args == expected_flags for args in flags), "unexpected JVM heap or options")
+    initial = row["checkpoints"][0]
+    require(initial.get("idle_timed_queries") == 1000, "expected 1,000 initial search timings")
     truth = row["truth"]
     match(
         truth,
@@ -224,7 +239,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         k=10,
         version=2,
         seed=3,
-        mix=mix,
+        mix=MIX[mix],
         n=n,
         ops=ops,
         rows=rows,
@@ -240,17 +255,58 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         require(re.fullmatch("[0-9a-f]{16}", truth[field]), f"invalid {field} fingerprint")
 
 
-def outcome(row, marker):
-    """A low recall or a missed target remains a measurement, even when it varies between runs."""
+def slow_limit(n):
+    """First count above 100 ms that reaches the driver's rounded p99 rank."""
+    return n - (99 * (n - 1) + 50) // 100
+
+
+def outcome(row, marker, size, mix):
+    """Use the full stream's search count even when only a prefix ran."""
     ops = row["ops"]
     done = count(row["ops_done"], "ops_done")
     aborted = count(row["aborted_at_op"], "aborted_at_op")
     deleted = count(row["violations_deleted_returned"], "violations_deleted_returned")
-    require(done <= ops and aborted in (0, done), "inconsistent operation counts")
+    require(0 < done <= ops and aborted in (0, done), "inconsistent operation counts")
     require(marker != FAILURES[2] or deleted, "deleted-row marker disagrees with result")
+
+    # The unpaced burst counts toward ops_done but is absent from the delete latency record.
+    paced = [row[name] for name in ("search", "add", "update", "delete")]
+    total = sum(count(record["n"], "operation count") for record in paced)
+    burst = 0
+    if row["mix"] == "window":
+        burst = count(row["aging"]["burst"]["deletes"], "burst deletes")
+        require(burst == (row["n"] // 10 if done > ops // 2 else 0), "unexpected burst size")
+        total += burst
+    require(total == done, "inconsistent operation counts")
+    writes = (row["add"]["n"], row["update"]["n"], row["delete"]["n"] + burst)
+    expected = WRITES[size, mix]
+    if done == ops:
+        require(writes == expected, "unexpected write counts")
+        match(row, live_end=row["n"] + writes[0] - writes[2])
+    else:
+        require(all(a <= b for a, b in zip(writes, expected)), "unexpected write counts")
+
+    search = row["search"]
+    n = search["n"]
+    planned = row["planned_searches"]
+    slow = count(search["over_100ms"], "searches over 100 ms")
+    waits = count(search["over_2ms_with_major_fault"], "disk waits")
+    require(n <= planned and planned - n <= ops - done and slow <= n and waits <= n, "invalid search counts")
+    p99 = count(search["sched_p99_us"], "scheduled p99")
+    maxima = [count(record["sched_max_us"], "scheduled maximum") for record in paced]
+    require(p99 <= maxima[0] and (maxima[0] > SEARCH_P99_LIMIT_US) == bool(slow), "inconsistent search maximum")
+    require((p99 > SEARCH_P99_LIMIT_US) == (slow >= slow_limit(n)), "inconsistent scheduled p99")
+
+    limit = slow_limit(planned)
+    require(slow <= limit, "too many searches over 100 ms")
+    missed = slow == limit
+    p99_stopped = missed and done < ops
+    match(row, p99_stopped=p99_stopped)
+    require(aborted == (done if p99_stopped else 0) and (p99_stopped or done == ops), "inconsistent stop")
+
     failures = []
-    if aborted or done < ops:
-        failures.append("stopped early")
+    if missed:
+        failures.append("search p99 over 100 ms")
     if deleted:
         failures.append("deleted ID returned")
     return ", ".join(failures)
@@ -261,20 +317,19 @@ def figures(row, share):
     require(len(checks) == row["truth"]["checkpoints"], "missing checkpoints")
     require([c["ckpt"] for c in checks] == list(range(len(checks))), "invalid checkpoint order")
     positions = [count(c["op"], "checkpoint position") for c in checks]
-    require(
-        positions[0] == 0 and positions[-1] == row["ops"] and sorted(set(positions)) == positions,
-        "incomplete checkpoint sequence",
-    )
+    expected = [i * row["ops"] // 10 for i in range(11)]
+    if row["mix"] == "window":
+        burst_end = row["ops"] // 2 + row["n"] // 10
+        expected.extend([burst_end, burst_end + row["truth"]["settle_ops"]])
+    require(positions == sorted(expected), "unexpected checkpoint positions")
     recalls = [number(c["recall"], "recall") for c in checks]
     require(
         max(recalls) <= 1 and min(recalls) == number(row["recall_min"], "recall_min"), "invalid or inconsistent recall"
     )
     search = row["search"]
-    n = count(search["n"], "search count")
-    require(n > 0 and count(search["over_2ms_with_major_fault"], "disk waits") <= n, "invalid search counts")
     require(type(row["target_met"]) is bool, "invalid target flag")
     call = number(search["p99_us"], "call p99")
-    scheduled = number(search["sched_p99_us"], "scheduled p99")
+    scheduled = search["sched_p99_us"]
     require(call <= scheduled, "scheduled p99 below call p99")
     for phase in summary.PHASES:
         count(row["mem"][f"library_peak_{phase}"]["total_kib"], "peak memory")
@@ -353,7 +408,7 @@ def read(folder, lib, size, mix, dataset):
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
-    failure = outcome(row, marker)
+    failure = outcome(row, marker, size, mix)
     measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
@@ -411,6 +466,8 @@ def collect(folders, libs, dataset):
         if label in runs:
             sys.exit(f"{label} has a counted run in two folders")
         lib, size, mix = known[label]
+        driver = attempt.build[1]
+        require(inputs.setdefault("driver", driver) == driver, f"{label}: driver changed")
         require(builds.setdefault(lib, attempt.build) == attempt.build, f"{label}: build changed")
         if attempt.truth:
             fingerprint = attempt.truth["queries"]
@@ -443,6 +500,8 @@ def report(libs, runs, excluded, dataset):
     title = "Cohere (cosine)" if dataset == "cohere" else "SIFT (squared L2)"
     print(f"# {title}\n")
     print(f"{RATE} mixed operations/s per run. Each run has a two-CPU quota on performance cores {CPUS}.\n")
+    print("Write-heavy (growth) and sliding window (window) each target 20% searches and 20% updates.\n")
+    print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
     headings = [
         "Library",
@@ -502,11 +561,12 @@ def main(argv=None):
                 file=sys.stderr,
             )
             print(
-                "One size at a time across both datasets and workloads. At most 12 runs at 100k or 8 at 1m.",
+                "Finish 100K before starting 1M. At most four concurrent jobs across both datasets and workloads.",
                 file=sys.stderr,
             )
             print(
-                "Use lower limits for measured contention, available RAM, or a lower controller cap.", file=sys.stderr
+                "Use fewer jobs for RAM or controller limits. Check solo and four-job controls before scoring each size.",
+                file=sys.stderr,
             )
             print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
             for label in schedule(libs, runs):

@@ -38,6 +38,17 @@ BUILD="$WORK/build-$COMMIT"; SRC="${KIT_SRC:-$BUILD/src}"
 D="$BUILD/target/streaming-bench/release/streaming-bench"
 # the exact answers are named after the sources that decide their bytes (written by build), so a new commit that changes only adapters keeps them
 TRUTHS="$WORK/truth-$(cat "$BUILD/truth-key" 2> /dev/null || echo unbuilt)$suffix"
+declare -A DRIVER_MIX=([write]=write [aging]=aging)
+pool_mix=()
+case "${KIT_MATCHED:-0}" in
+    0) ;;
+    1)
+        DRIVER_MIX=([write]=growth [aging]=window)
+        pool_mix=(--mix window)
+        # A paired kit can run a different driver from the adapter checkout.
+        if [ -x "$D" ]; then TRUTHS+="-matched-$(sha256sum < "$D" | cut -d' ' -f1)"; fi ;;
+    *) refuse "KIT_MATCHED must be 0 or 1" 2 ;;
+esac
 
 # --- the libraries: settings.tsv (KIT_SETTINGS names another file, for a trial; env.txt records it) ---
 declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=() HEAP_OF=()
@@ -84,18 +95,18 @@ warmth() { uv run --no-project python -I -B "$HERE/warm.py" "$@"; }
 gen() { # pool n ops mix out extra... : the truth file and, beside it, the answers of the effort queries (<file>.tune); the truth file is moved last
     local p="$1" n="$2" ops="$3" mix="$4" o="$5"; shift 5
     [ -s "$o" ] && return 0
-    "$D" gen --pool "$p" --queries "$QUERIES_SOURCE" --n "$n" ${ops:+--ops "$ops"} --mix "$mix" --metric "$METRIC" --seed "$SEED" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 &&
+    "$D" gen --pool "$p" --queries "$QUERIES_SOURCE" --n "$n" ${ops:+--ops "$ops"} --mix "${DRIVER_MIX[$mix]}" --metric "$METRIC" --seed "$SEED" --out "$o.tmp" "$@" >> "$R/console.txt" 2>&1 &&
         mv "$o.tmp.tune" "$o.tune" && mv "$o.tmp" "$o"
 }
 aging_pool() { # source n ops settle out extra...
     local src="$1" n="$2" ops="$3" settle="$4" o="$5"; shift 5
     [ -s "$o" ] && return 0
-    "$D" aging-pool --pool "$src" --out "$o.tmp" --n "$n" --ops "$ops" --seed "$SEED" --settle-ops "$settle" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
+    "$D" aging-pool "${pool_mix[@]}" --pool "$src" --out "$o.tmp" --n "$n" --ops "$ops" --seed "$SEED" --settle-ops "$settle" "$@" >> "$R/console.txt" 2>&1 && mv "$o.tmp" "$o"
 }
 run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
     w="$WORK/run$suffix/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
-    TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "$mix" \
+    TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "${DRIVER_MIX[$mix]}" \
         --metric "$METRIC" --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
@@ -138,6 +149,23 @@ watch_load() { # one line a minute: seconds, cores busy with other work, loadavg
     while :; do sleep 60 & nap=$!; wait "$nap"; b="$(snap)"; echo -e "$((${b%%.*} - start))\t$(other_cores "$a" "$b")\t$(cut -d' ' -f1-3 /proc/loadavg)"; a="$b"; done
 }
 
+check_mixes() { # output, then one mix and operation count per expected record
+    [ "${KIT_MATCHED:-0}" = 1 ] || return 0
+    uv run --no-project python -I -B -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    records = [json.loads(line) for line in f]
+for record, mix, ops in zip(records, sys.argv[2::2], sys.argv[3::2], strict=True):
+    for item in (record, record["truth"]):
+        if item["mix"] != mix or item["ops"] != int(ops):
+            sys.exit("driver returned the wrong mix or length")
+' "$@"
+}
+
+p99_driver_matches() {
+    [[ "$P99_DRIVER_SHA256" =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum < "$D" | cut -d" " -f1)" = "$P99_DRIVER_SHA256" ]
+}
+
 timed() { # line library mix n ops pool truth span : a counted run
     local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
     case "${ADAPTER[$l]}" in
@@ -146,6 +174,14 @@ timed() { # line library mix n ops pool truth span : a counted run
                 refuse "unset _JAVA_OPTIONS, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS before timing Java" 4 ;;
     esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
+    [[ "$SEARCH_P99_LIMIT_US" =~ ^(0|[1-9][0-9]*)$ ]] || refuse "config.env: bad SEARCH_P99_LIMIT_US" 2
+    if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+        p99_driver_matches || refuse "pin the p99 driver in config.env and use that exact binary" 4
+        from+=(--search-p99-limit-us "$SEARCH_P99_LIMIT_US")
+        line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US max_lag_s none"
+    fi
+    if [ "${KIT_MATCHED:-0}" = 1 ]; then line+=" mix ${DRIVER_MIX[$mix]}"; fi
+    if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
@@ -193,7 +229,20 @@ timed() { # line library mix n ops pool truth span : a counted run
     case "$rc" in 129 | 130 | 137 | 143) fail "$l: killed from outside: not counted, run it again" 4 ;; 2) fail "$l: the run could not start (arguments, files, or opening the adapter): not counted" 4 ;; esac
     if [ "$rc" != 0 ] && tail -c "+$((said + 1))" "$R/console.txt" | grep -E 'No space left on device|Disk quota exceeded|Input/output error' > /dev/null; then fail "$l: the disk failed: not counted, run it again" 4; fi
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$l: no result row (exit $rc)"; fi
+    check_mixes "$R/result.jsonl" "${DRIVER_MIX[$mix]}" "$5" || refuse "$l: check the driver and workload" 4
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$l: a deleted row came back"; }
+    if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+        uv run --no-project python -I -B -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    record = json.load(f)
+limit = record.get("search_p99_limit_us")
+if type(limit) is not int or limit != int(sys.argv[2]) or type(record.get("p99_stopped")) is not bool:
+    sys.exit("driver did not confirm the search p99 limit")
+if "max_lag_s" not in record or record["max_lag_s"] is not None:
+    sys.exit("driver did not disable the per-operation delay limit")
+' "$R/result.jsonl" "$SEARCH_P99_LIMIT_US" || refuse "$l: check the driver version and the search p99 limit" 4
+    fi
     [ "$left" = 0 ] || fail "$l: rows left memory during the run: not counted, start keep-<size> and run it again" 4
     if [ -z "${KIT_ANY_HEAT:-}" ]; then
         local hot=0 said_heat; said_heat="$(uv run --no-project python -I -B "$HERE/heat.py" "$R/heat.tsv" "$R/result.jsonl")" || hot=$?
@@ -202,6 +251,14 @@ timed() { # line library mix n ops pool truth span : a counted run
     fi
     echo "result" > "$R/RAN"
 }
+
+# Earlier drivers accept unknown mix names and silently generate another stream.
+if [ "${KIT_MATCHED:-0}" = 1 ]; then
+    case "$OUT" in
+        build|data|order|summary) ;;
+        *) [ -x "$D" ] && p99_driver_matches || refuse "matched workloads require the pinned driver" 4 ;;
+    esac
+fi
 
 case "$OUT" in
     build)
@@ -266,6 +323,7 @@ case "$OUT" in
         warmth keep "$KEEP_HOURS" "$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH_WRITE")" "$AGING_POOL:0:all" 2>&1 | tee -a "$R/console.txt" || fail keep ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
+        if [ "${KIT_MATCHED:-0}" = 1 ]; then suffix+="-matched"; fi
         t="$WORK/tmp/smoke-write$suffix.bin"; p="$WORK/tmp/smoke-pool$suffix.bin"; ta="$WORK/tmp/smoke-aging$suffix.bin"
         rm -f "$t" "$p" "$ta"
         gen "$POOL_SOURCE" "$SMOKE_N" "$SMOKE_OPS" write "$t" --first-row "$SMOKE_START" "${RANGES[@]}" || fail "truth of the write stream"
@@ -277,7 +335,9 @@ case "$OUT" in
             out="$R/$l.jsonl"; rm -f "$out"
             passed "$l" || { bad+=("$l"); echo "smoke $l FAILED: build did not pass it" | tee -a "$R/console.txt"; continue; }
             if run_one "$l" "$SMOKE_RATE" write "$SMOKE_N" "$SMOKE_OPS" "$POOL_SOURCE" "$t" "$out" --first-row "$SMOKE_START" &&
-                run_one "$l" "$SMOKE_RATE" aging "$SMOKE_N" "$SMOKE_AGING_OPS" "$p" "$ta" "$out" && [ "$(wc -l < "$out")" = 2 ] && ! deleted_back "$out"; then
+                run_one "$l" "$SMOKE_RATE" aging "$SMOKE_N" "$SMOKE_AGING_OPS" "$p" "$ta" "$out" &&
+                [ "$(wc -l < "$out")" = 2 ] && ! deleted_back "$out" &&
+                check_mixes "$out" "${DRIVER_MIX[write]}" "$SMOKE_OPS" "${DRIVER_MIX[aging]}" "$SMOKE_AGING_OPS"; then
                 echo "smoke $l passed" | tee -a "$R/console.txt"
             else
                 bad+=("$l"); echo "smoke $l FAILED" | tee -a "$R/console.txt"
@@ -305,7 +365,6 @@ case "$OUT" in
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
         line="$l $(params_of "$l") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
-        if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"
