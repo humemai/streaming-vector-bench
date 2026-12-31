@@ -394,7 +394,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   meta.read((char*)&smetric, 4);
   meta.read((char*)&built, 1);
   meta.read((char*)&n, 8);
-  if (!meta || built > 2 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
+  if (!meta || built > 1 || n > (1ull << 32)) return fail(nullptr, BK_E_IO, "no saved ScaNN index at this path");
   if (std::strcmp(tag, "bk-scann-1") && std::strcmp(tag, "bk-drct-16") && std::strcmp(tag, "bk-drct-32") &&
       std::strcmp(tag, "bk-direct8") && std::strcmp(tag, "bk-tiny-08") && std::strcmp(tag, "bk-tiny-32"))
     return fail(nullptr, BK_E_IO, "invalid ScaNN metadata tag");
@@ -406,7 +406,7 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
   if (!meta) return fail(nullptr, BK_E_IO, "meta.bin is truncated");
   for (uint64_t i = 0; i < n; ++i) h->row[h->ext[i]] = (DatapointIndex)i;
   h->built = built != 0;
-  if (n || built == 2) {
+  if (n) {
     auto artifacts = ScannInterface::LoadArtifacts(std::string(path));
     if (!artifacts.ok()) return fail(nullptr, BK_E_IO, "scann load: " + std::string(artifacts.status().message()));
     if (!matches_mode(h->prm, std::get<0>(artifacts.value())))
@@ -603,13 +603,14 @@ int bk_save(bk_index* h, const char* path) {
   if (!path) return fail(h, BK_E_ARG, "path is NULL");
   GUARD_BEGIN
   if (h->broken) return fail(h, BK_E_STATE, "the index failed earlier");
+  // ScaNN writes an index without rows but cannot load it, and dropping its trained partitions and codebook would change the scoring mode.
+  if (h->scann && h->ext.empty() && h->prm.reorder == "none")
+    return fail(h, BK_E_STATE, "a direct index without rows cannot be saved: add a row first");
   if (access(path, F_OK) == 0) return fail(h, BK_E_IO, "path exists already");
   if (mkdir(path, 0777) != 0) return fail(h, BK_E_IO, "cannot create the directory");
   const uint32_t dim = h->dim;
   const int32_t metric = h->metric;
-  // An emptied direct index still needs its trained partitions and codebook
-  // on the next insert. Distinguish it from a zero-row build with no assets.
-  const uint8_t built = h->scann && h->ext.empty() && h->prm.reorder == "none" ? 2 : h->built;
+  const uint8_t built = h->built;
   const uint64_t n = h->ext.size();
   std::ofstream meta(std::string(path) + "/meta.bin", std::ios::binary);
   meta.write(storage_tag(h->prm), 10);
@@ -619,7 +620,7 @@ int bk_save(bk_index* h, const char* path) {
   meta.write((const char*)&n, 8);
   meta.write((const char*)h->ext.data(), n * 8);
   if (!meta.flush()) return fail(h, BK_E_IO, "cannot write meta.bin");
-  if (n || built == 2) {
+  if (n) {
     auto assets = h->scann->Serialize(path, true);
     if (!assets.ok()) return fail(h, BK_E_IO, "scann save: " + std::string(assets.status().message()));
     std::string text;

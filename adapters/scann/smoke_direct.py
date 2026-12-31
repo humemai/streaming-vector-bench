@@ -44,7 +44,7 @@ def search(handle, query):
 
 
 def empty_and_refill(metric, bits, rows):
-    """Remove every row, reload the empty index, and add to it again. Few rows leave one partition."""
+    """Remove every row, refill the trained index, and reload it. Few rows leave one partition."""
     params = json.dumps({"reorder": "none", "code_bits": bits}).encode()
     partitions = 0 if bits == 16 else max(1, rows // 200)
     handle = ct.c_void_p()
@@ -59,18 +59,21 @@ def empty_and_refill(metric, bits, rows):
     for i in range(rows):
         check(LIB.bk_remove(handle, ct.c_uint64(i)), handle)
     stats(handle, bits, 0, partitions)
+    assert found(handle, query) == []
     with TemporaryDirectory() as tmp:
         target = bytes(Path(tmp) / "index")
-        check(LIB.bk_save(handle, target), handle)
-        check(LIB.bk_close(handle))
-        check(LIB.bk_load(target, DIM, metric, params, 2, ct.byref(handle)))
-        stats(handle, bits, 0, partitions)
-        assert found(handle, query) == []
+        assert LIB.bk_save(handle, target) < 0 and not (Path(tmp) / "index").exists()
         for i in range(20):
             row = (ct.c_float * DIM)(*data[i * DIM : (i + 1) * DIM])
             check(LIB.bk_add(handle, ct.c_uint64(rows + i), row), handle)
         stats(handle, bits, 20, partitions)
-        assert all(rows <= i < rows + 20 for i, _ in search(handle, query))
+        before = search(handle, query)
+        assert all(rows <= i < rows + 20 for i, _ in before)
+        check(LIB.bk_save(handle, target), handle)
+        check(LIB.bk_close(handle))
+        check(LIB.bk_load(target, DIM, metric, params, 2, ct.byref(handle)))
+        stats(handle, bits, 20, partitions)
+        assert search(handle, query) == before
         check(LIB.bk_close(handle))
 
 
