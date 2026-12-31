@@ -45,7 +45,7 @@ Schedule **500 mixed operations per second**, one every 2 ms. The [VectorDBBench
 
 [AIMultiple](https://aimultiple.com/open-source-vector-databases) uses a 100 ms p99 budget. Here it applies only to stream searches, from scheduled arrival to completion. A slow write can delay later searches. There is no separate lag cutoff.
 
-For N planned searches, subtract the zero-based rank `round(0.99 × (N − 1))` (ties up) from N. This is the first disqualifying count of searches **over** 100 ms. Stop as soon as the count is reached, when even perfect remaining searches cannot rescue the run. A prefix p99 alone could reject a run that would recover.
+For N planned searches, subtract the zero-based rank `round(0.99 × (N − 1))` (ties up) from N. This is the first disqualifying count of searches **over** 100 ms. Stop as soon as the count is reached, when even perfect remaining searches cannot rescue the run. A prefix p99 alone could reject a run that would recover. The driver option `--search-p99-limit-us 100000` applies this rule and replaces `--max-lag-s`. Giving both is an error. The kit passes it when `SEARCH_P99_LIMIT_US` is set.
 
 ## Precision and rescoring
 
