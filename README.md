@@ -101,6 +101,7 @@ Why some libraries fall behind, and what I chose for them, is in [libraries](doc
 - "Could not keep up, stopped early" means that the run stopped because an operation ended more than 30 seconds late. Its other figures cover only the part before that.
 - Read recall first: "lowest recall@10" is the worst checkpoint of the stream. A library that lost recall did less work for each search, so its times do not compare with the others.
 - "Peak memory" is the library's own memory without what the test program holds. RaBitQ-Library is the exception: it needs the original vectors for its rebuild and leaves them with the program, so they are added. "Load time" is from the write-heavy test, which runs on the faster cores.
+- For new runs, the driver subtracts the same total resident memory baseline from each phase peak and its readings within that phase, with a floor of zero. Each component reports its own increase. In 26.12.0, the driver added these increases for the end readings, so a drop in file-backed memory could put the end above the peak ([#899](https://github.com/humemai/streaming-vector-bench/issues/899)).
 - A line marked "reference" is there to compare against and is not a competitor.
 - Several runs went side by side on one machine, never more than its cores allow. Read small differences as equal.
 
