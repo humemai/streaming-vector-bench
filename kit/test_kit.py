@@ -505,7 +505,7 @@ def paired_run(root, lib, mix, rep, *, marker="result", dataset="cohere", heat_m
     record = row(
         arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=mix,
         cpus_allowed="0-7", cpus_requested="0-7",
-        seed=3, rate=300.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
+        seed=3, rate=500.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
@@ -627,7 +627,7 @@ def test_paired_refuses_inconsistent_runs(tmp_path, study, change):
     elif change == "dim":
         record["truth"]["dim"] = 128
     elif change == "rate":
-        record["rate"] = 200
+        record["rate"] = 300.0
     elif change == "grid":
         record["effort_grid"] = [10]
     elif change == "params":
@@ -639,7 +639,7 @@ def test_paired_refuses_inconsistent_runs(tmp_path, study, change):
         env.write_text(env.read_text().replace("1" * 64, "3" * 64))
     elif change == "line":
         line = folder / "LINE"
-        line.write_text(line.read_text().replace("rate 300", "rate 200"))
+        line.write_text(line.read_text().replace("rate 500", "rate 300"))
     elif change == "heat":
         (folder / "heat.tsv").write_text("100\t0\n200\t50\n")
     file.write_text(json.dumps(record) + "\n")
@@ -678,6 +678,8 @@ def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_p
     paired.main(["next", "--dataset", "cohere", "--settings", str(tmp_path / "study.tsv"), str(tmp_path)])
     output = capsys.readouterr()
     assert output.out.splitlines()[:2] == ["a-100k-write-r1", "a-100k-aging-r1"]
+    assert "500 mixed operations/s" in output.err
+    assert "12 runs at 100k or 8 at 1m" in output.err
     assert "Never overlap" in output.err
 
 

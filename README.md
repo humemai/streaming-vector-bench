@@ -31,7 +31,7 @@ I found no other study that runs this many published libraries through the same 
 
 ## Results
 
-These tables cover the original 26.12.0 release on 768-dimensional Cohere vectors. The [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets. Both workloads share the eight performance cores, with at most four runs in total. Each run has a two-CPU quota for the driver, library, and background threads together. See the [thread and memory controls](docs/paired.md#threads-and-memory). A library needs three complete runs of each workload at that size.
+These tables cover release 26.12.0 on 768-dimensional Cohere vectors at 300 operations per second. The separate [Cohere and SIFT comparison](docs/paired.md) starts fresh on both datasets at **500 mixed operations per second**. Each run has a two-CPU quota for the driver, library, and background threads together on the same eight performance cores. Run one size at a time, adjusting concurrency to measured contention and available RAM. The [shared limits](docs/paired.md#settings-and-resources) allow at most 12 runs at 100K or eight at 1M. A library needs three complete runs of each workload at that size.
 
 One table for each size, with both tests side by side. After the load, each library gets the lowest search effort that reaches recall@10 of 0.97. That effort then stays the same, and the tables show the recall and the times that came out while the vectors changed.
 
@@ -164,7 +164,7 @@ systemd-run --user --scope -p "AllowedCPUs=$(cat /sys/devices/cpu_core/cpus)" \
 
 Use the same performance cores for sliding window. Count both workloads and sizes together and run at most one job per two performance cores, fewer when memory is tight. For 1m change `-Xmx2g` to `-Xmx12g` in both JVM exports, start `keep-1m`, and set `MemoryMax` to 20G for write-heavy or 22G for sliding window. On a machine with one kind of core, export `KIT_CORE_write= KIT_CORE_aging=` before `order` and omit `AllowedCPUs`. Such local trials use `core any` and are outside the paired comparison. Start labels in the printed order within each test.
 
-L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. Use [the paired reporter](docs/paired.md#reproduce-the-comparison) on study runs with the common Java limits and separate datasets. The `summary` step follows the [original repeat rule](docs/method.md#repeats).
+L2 uses `kit/results-l2/` and a separate truth cache. The default `KIT_METRIC=cos` uses `kit/results/`. The `summary` step follows the [original repeat rule](docs/method.md#repeats). For the [paired comparison](docs/paired.md#reproduce-the-comparison), use fresh kit copies with `RATE=500`, the shared resource limits, and the paired reporter.
 
 ## Limits
 
