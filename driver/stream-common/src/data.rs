@@ -69,13 +69,16 @@ pub struct Workload {
     nq: usize,
     sc: usize,
     sp: u64,
+    update_lt: u64,
 }
 impl Workload {
-    /// `mix`: `read` (4 searches per write, a read-heavy mix), `write` (1 search per 8 writes), or `even` (50 percent searches).
+    /// `mix`: `read` (4 searches per write), `write` (1 search per 8 writes), `even` (50 percent searches),
+    /// or `growth` (20 percent searches, 40 adds, 20 full updates, 20 deletes).
     pub fn new(seed: u64, n: usize, nq: usize, mix: &str) -> Workload {
         let sp = match mix {
             "read" => 800,
             "write" => 111,
+            "growth" => 200,
             _ => 500,
         };
         let mut w = Workload {
@@ -88,6 +91,7 @@ impl Workload {
             nq,
             sc: 0,
             sp,
+            update_lt: if mix == "growth" { 75 } else { 80 },
         };
         for _ in 0..n {
             let (id, pi) = (w.next_id, w.cursor);
@@ -136,7 +140,7 @@ impl Workload {
             self.sc += 1;
             return Op::Search(NCK + self.sc % (self.nq - NCK));
         }
-        let r = self.rnd() % 100; // writes: 50 percent add, 30 update, 20 delete
+        let r = self.rnd() % 100; // half the writes add, then updates up to the mix's cutoff
         if r < 50 || self.live.len() < 10 {
             let (id, pi) = (self.next_id, self.cursor);
             self.next_id += 1;
@@ -146,7 +150,7 @@ impl Workload {
         }
         let j = (self.rnd() % self.live.len() as u64) as usize;
         let id = self.live[j];
-        if r < 80 {
+        if r < self.update_lt {
             let pi = self.cursor;
             self.cursor += 1;
             self.map.insert(id, pi);

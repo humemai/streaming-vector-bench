@@ -17,12 +17,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use vector_stream::Res;
-use vector_stream::aging::{Aging, AgingSpec, slope};
+use vector_stream::aging::{Aging, slope};
 use vector_stream::data::{Bin, K, Op, Workload, read_queries};
 use vector_stream::pace::Pacer;
 use vector_stream::proc::{cpu_s, status};
 use vector_stream::score::{
-    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, recall,
+    Lat, NEAR_BEST, RECALL_LIMIT, choose_effort, meets_limits, pct, pct_index, recall,
 };
 
 pub const PIN: &str = env!("CARGO_PKG_VERSION");
@@ -258,7 +258,7 @@ fn resident<T: Clone>(n: usize, any: T) -> Vec<T> {
     v
 }
 
-/// The stream of the run: one of the frozen mixes, or the aging workload (`--mix aging`).
+/// The stream of the run: a standard mix or a FIFO workload (`--mix aging` or `--mix window`).
 enum Stream {
     Std(Workload),
     Age(Box<Aging>),
@@ -481,14 +481,25 @@ pub(crate) fn tune_effort(
     Ok((effort, target_met, sweep))
 }
 
-/// What the process holds above what the driver held before the adapter was opened, now: anonymous memory, mapped pages of its own files, and
-/// shared memory.
-fn library_now(base: Now) -> Value {
-    let m = memstat::now();
-    let anon = m.anon_kib.saturating_sub(base.anon_kib);
-    let file = m.file_kib.saturating_sub(base.file_kib);
-    let shmem = m.shmem_kib.saturating_sub(base.shmem_kib);
-    json!({"anon_kib": anon, "file_kib": file, "shmem_kib": shmem, "total_kib": anon + file + shmem})
+/// Subtract the baseline from total RSS once. Each component reports its own increase,
+/// so a drop in file-backed pages can offset anonymous growth in the total.
+fn library_rss(m: Now, base: Now) -> Value {
+    json!({
+        "anon_kib": m.anon_kib.saturating_sub(base.anon_kib),
+        "file_kib": m.file_kib.saturating_sub(base.file_kib),
+        "shmem_kib": m.shmem_kib.saturating_sub(base.shmem_kib),
+        "total_kib": m.total_kib.saturating_sub(base.total_kib),
+    })
+}
+
+/// The component peaks are sampled independently. The total uses the larger of VmHWM and sampled RSS.
+fn library_peak(p: memstat::Peak, base: Now) -> Value {
+    json!({
+        "anon_kib": p.anon.saturating_sub(base.anon_kib),
+        "file_kib": p.file.saturating_sub(base.file_kib),
+        "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib),
+        "sampled_total_kib": p.sampled.saturating_sub(base.total_kib),
+    })
 }
 
 /// Search time at equal recall on the index as it is now: the effort that `search_effort` finds for `target` on the tuning queries against
@@ -536,7 +547,51 @@ fn equal_recall(
     }))
 }
 
+/// Even if every remaining search meets the limit, the final p99 fails once
+/// more searches have missed it than can fit above the scorer's rank.
+struct SearchP99 {
+    limit_us: u64,
+    allowed: usize,
+    over: usize,
+}
+
+impl SearchP99 {
+    fn new(limit_us: u64, planned: usize) -> Self {
+        let allowed = if planned == 0 {
+            0
+        } else {
+            planned - 1 - pct_index(planned, 0.99)
+        };
+        Self {
+            limit_us,
+            allowed,
+            over: 0,
+        }
+    }
+
+    fn record(&mut self, scheduled_us: u64) -> bool {
+        if scheduled_us > self.limit_us {
+            self.over += 1;
+        }
+        self.over > self.allowed
+    }
+}
+
+fn append_result(a: &Args, line: &Value) -> Res<()> {
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(a.req("out"))?;
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+
 pub fn run_cmd(a: &Args) -> Res<()> {
+    let calibrate_only = match a.get("calibrate-only").as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        _ => return Err("--calibrate-only expects 0 or 1".into()),
+    };
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
     let mix = a.req("mix");
@@ -546,10 +601,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the effort is chosen at a small margin above the limit of 0.95 that is judged: the choice is made once, after the load, on other queries
     // than the scored ones, and the data changes afterwards. Without it a library sits on the limit and passes or fails by chance.
     let target: f64 = a.num("target", Some(0.97));
-    let aging = mix == "aging";
+    let plan = stream.aging();
+    let aging = plan.is_some();
     // the write stream runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
-    let max_lag_s: f64 = a.num("max-lag-s", Some(30.0));
+    let max_lag_s: Option<f64> = if a.get("search-p99-limit-us").is_some() {
+        if a.get("max-lag-s").is_some() {
+            return Err("--max-lag-s and --search-p99-limit-us are mutually exclusive".into());
+        }
+        None
+    } else {
+        Some(a.num("max-lag-s", Some(30.0)))
+    };
     let threads: u32 = a.num("threads", Some(3));
     let ranges = Ranges::from_args(a)?;
     // a row is probed again this many writes after its write (0: not)
@@ -600,6 +663,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
 
     let shape = stream.shape();
+    let mut search_p99 = a
+        .get("search-p99-limit-us")
+        .map(|_| SearchP99::new(a.num("search-p99-limit-us", None), shape.searches));
+    if search_p99.is_some() && shape.searches == 0 {
+        return Err("--search-p99-limit-us requires at least one stream search".into());
+    }
     let truth_path = a.req("truth");
     let head = truth::header(
         &stream,
@@ -614,11 +683,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let dim = bin.d;
     let (qs, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = {
         let qs = read_queries(&a.req("queries"), 5000)?;
-        match stream.aging() {
-            Some(spec) => (
+        match plan {
+            Some(plan) => (
                 qs,
-                Stream::Age(Box::new(Aging::new(spec, Aging::layout(spec).ordered))),
-                spec.checkpoints(),
+                Stream::Age(Box::new(Aging::replay(plan, shape.rows - shape.updates))),
+                plan.spec.checkpoints(),
             ),
             None => {
                 let step = (ops / 10).max(1);
@@ -743,7 +812,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut full_after_load = Value::Null;
     let (mut io_save, mut io_removed) = (None, Some(DiskIo::default()));
     let mut io2 = io1;
-    if a.get("no-save").is_none() && caps.persist {
+    if !calibrate_only && a.get("no-save").is_none() && caps.persist {
         let p = work.join(format!("{label}-{mix}-{n}-r{rep}.load.idx"));
         let _ = fs::remove_dir_all(&p);
         let _ = fs::remove_file(&p);
@@ -768,12 +837,43 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // ---- the effort: the least of the grid whose recall@10 on the tuning queries reaches the target (never scored)
     let (effort, target_met, sweep) =
         tune_effort(&idx, &tune, &tune_truth, fixed_effort, target, &grid)?;
+    let tune_recall = sweep
+        .iter()
+        .rev()
+        .find(|s| s["setting"].as_f64() == Some(effort))
+        .map_or(Value::Null, |s| s["tune_recall"].clone());
+    if calibrate_only {
+        return append_result(
+            a,
+            &json!({
+                "kind": "calibration", "result_version": RESULT_VERSION, "arm": label,
+                "adapter": caps.raw, "params": pj, "capacity_hint": capacity_hint, "peak_live_rows": peak_live,
+                "metric": metric_name, "truth": head, "mix": mix, "rate": rate, "n": n, "ops": ops,
+                "seed": seed, "rep": rep, "threads": threads, "adapter_stats_load": stats_load,
+                "setting": effort, "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
+                "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+                "tune_truth_from_file": tune_truth_from_file, "effort_grid": grid,
+                "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall,
+                "effort_bisect_step": EFFORT_STEP, "sweep": sweep,
+            }),
+        );
+    }
     // the first checkpoint, scored (not used for the choice)
-    let (r0, mut lat0) = score(&idx, &scored, &truth[0], effort)?;
+    // For paired workloads warm the full held-out set once, then time each row
+    // once. The second pass also supplies recall. Later checkpoints stay short.
+    let paired = matches!(mix.as_str(), "growth" | "window");
+    let (r0, mut lat0) = if paired {
+        recall_on(&idx, &scored, &truth[0], effort, 2)?
+    } else {
+        score(&idx, &scored, &truth[0], effort)?
+    };
+    let m = memstat::now();
     let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99),
-        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_now(base_after_load)});
+        "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_rss(m, base_after_load)});
+    if paired {
+        ckpt0["idle_timed_queries"] = json!(lat0.len());
+    }
     if aging {
-        let m = memstat::now();
         ckpt0["label"] = json!("load");
         ckpt0["renewals"] = json!(0.0);
         ckpt0["mem"] = json!({"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib});
@@ -808,13 +908,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut ck: Vec<Value> = vec![ckpt0];
     let (mut next_ck, mut dels, mut burst_us, mut burst_s) =
         (0usize, 0usize, Vec::<u64>::new(), 0f64);
-    let burst_len = AgingSpec {
-        n,
-        ops,
-        settle_ops: 1,
-        seed,
-    }
-    .burst_len();
+    let burst_len = plan.map_or(0, |p| p.spec.burst_len());
     let (mut burst_t0, mut skipped) = (None::<Instant>, 0usize);
     // the driver's own threads in the process's CPU: the sampler, and the maintenance thread's polls that find nothing to do
     let (sampler0, maint0, work0) = (
@@ -832,18 +926,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         .map_or(0.0, |d| d.as_secs_f64());
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
+    let mut p99_stopped = false;
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
         let op = w.next_op();
         // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
-        let in_burst = aging
-            && AgingSpec {
-                n,
-                ops,
-                settle_ops: 1,
-                seed,
-            }
-            .in_burst(i);
+        let in_burst = plan.is_some_and(|p| p.spec.in_burst(i));
         if in_burst {
             burst_t0.get_or_insert_with(Instant::now);
             skipped += 1;
@@ -920,8 +1008,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         } else {
             cls[c].push(us, sch, i, 0, 0);
             done = i;
-            if rate > 0.0 && sch as f64 > max_lag_s * 1e6 {
-                aborted = i;
+            if rate > 0.0 && max_lag_s.is_some_and(|s| sch as f64 > s * 1e6) {
+                aborted = done;
+                break;
+            }
+            // On the last operation the full latency record decides the outcome.
+            // Keep the final checkpoint and fresh control in that case.
+            if i < ops && c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
+                p99_stopped = true;
+                aborted = done;
                 break;
             }
         }
@@ -1009,7 +1104,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                     "idle_p50_us": pct(&mut lat, 0.5), "idle_p99_us": pct(&mut lat, 0.99),
                     "mem": {"rss_anon_kib": m.anon_kib, "rss_file_kib": m.file_kib},
                     "adapter_stats": as_json(&idx.stats()?),
-                    "library": library_now(base_after_load),
+                    "library": library_rss(m, base_after_load),
                     "quiet_wait_s": waited.map(|x| x.0), "quiet_wait_ended": waited.map(|x| x.1),
                 });
                 if aging {
@@ -1071,12 +1166,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let peak_stream = sampler.close(3, || {});
     let live_end = memstat::size_under(&live).allocated;
     let end = memstat::now();
-    let library_end = library_now(base_after_load);
+    let library_end = library_rss(end, base_after_load);
     // the same reading once freed heap memory has gone back: only here, after the last operation of the stream, so no library runs the stream
     // on a trimmed heap. The searches of `equal_recall_end` come after it, for every library alike, each timed after an untimed pass
     memstat::trim_heap();
     let end_trimmed = memstat::now();
-    let library_end_trimmed = library_now(base_after_load);
+    let library_end_trimmed = library_rss(end_trimmed, base_after_load);
     let majflt1 = memstat::major_faults();
     let stats_end = as_json(&idx.stats()?);
     let mut size_end = memstat::Size::default();
@@ -1139,13 +1234,11 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .max()
             .unwrap_or(0),
     );
-    let verdict = maint_failed.is_none() && meets_limits(recall_min, p99, slowest, aborted > 0);
-    // a phase's peaks above what the driver held before the adapter was opened: the total is the kernel's high-water mark, and the sampled
-    // anonymous and file-backed peaks split it
-    let library = |p: memstat::Peak, base: Now| {
-        json!({"anon_kib": p.anon.saturating_sub(base.anon_kib), "file_kib": p.file.saturating_sub(base.file_kib),
-            "total_kib": p.hwm.max(p.sampled).saturating_sub(base.total_kib), "sampled_total_kib": p.sampled.saturating_sub(base.total_kib)})
-    };
+    let verdict = maint_failed.is_none()
+        && match &search_p99 {
+            Some(p) => aborted == 0 && done == ops && viol == 0 && p99 <= p.limit_us,
+            None => meets_limits(recall_min, p99, slowest, aborted > 0),
+        };
     let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
     let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
     let hwm_ge_sampled: Vec<bool> = peaks.iter().map(|p| p.hwm >= p.sampled).collect();
@@ -1169,11 +1262,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             _ => Value::Null,
         }
     };
-    let tune_recall = sweep
-        .iter()
-        .rev()
-        .find(|s| s["setting"].as_f64() == Some(effort))
-        .map_or(Value::Null, |s| s["tune_recall"].clone());
     let mut line = json!({
         "capacity_hint": capacity_hint, "peak_live_rows": peak_live,
         "dead_rows_at_stream_end": dead_at_stream_end, "dead_rows_after_drain": stats_end["dead_rows"],
@@ -1202,9 +1290,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "mem": {
             "driver_before_open": {"rss_anon_kib": base.anon_kib, "rss_file_kib": base.file_kib, "rss_kib": base.total_kib},
             "driver_peak_before_open_kib": driver_peak,
-            "library_peak_load": library(peak_load, base), "library_peak_save": library(peak_save, base_after_load),
-            "library_peak_tune": library(peak_tune, base_after_load), "library_peak_save_and_tune": library(save_and_tune, base_after_load),
-            "library_peak_stream": library(peak_stream, base_after_load), "library_peak_end": library(peak_end, base_after_load),
+            "library_peak_load": library_peak(peak_load, base), "library_peak_save": library_peak(peak_save, base_after_load),
+            "library_peak_tune": library_peak(peak_tune, base_after_load), "library_peak_save_and_tune": library_peak(save_and_tune, base_after_load),
+            "library_peak_stream": library_peak(peak_stream, base_after_load), "library_peak_end": library_peak(peak_end, base_after_load),
             "sampled_over_hwm_kib": {"load": over[0], "save": over[1], "tune": over[2], "stream": over[3], "end": over[4]},
             "hwm_ge_sampled": {"load": hwm_ge_sampled[0], "save": hwm_ge_sampled[1], "tune": hwm_ge_sampled[2], "stream": hwm_ge_sampled[3], "end": hwm_ge_sampled[4]},
             "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
@@ -1213,7 +1301,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "library_end": library_end, "library_end_trimmed": library_end_trimmed,
             "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
             "peak_save_and_tune": raw(save_and_tune), "peak_stream": raw(peak_stream), "peak_end": raw(peak_end),
-            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). total_kib is VmHWM, reset at each phase start; anon_kib and file_kib are sampled every 20 ms. The pool file is not mapped"
+            "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). Peak total_kib uses the larger of VmHWM (reset at each phase start) and sampled RSS. The sampler reads every 20 ms. Library totals subtract the total baseline once. Each component reports its own increase, floored at zero. The pool file is not mapped"
         },
         "pool_pages": {
             "in_process_rss": false, "used_bytes": shape.rows as u64 * dim as u64 * 4,
@@ -1240,6 +1328,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
     });
+    if let Some(p) = &search_p99 {
+        line["search_p99_limit_us"] = json!(p.limit_us);
+        line["planned_searches"] = json!(shape.searches);
+        line["p99_stopped"] = json!(p99_stopped);
+        line["max_lag_s"] = json!(max_lag_s);
+    }
     if aging {
         let recall_of = |label: &str| {
             ck.iter()
@@ -1273,7 +1367,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         let mut bu = burst_us.clone();
         line["aging"] = json!({
             "renewals": dels as f64 / n as f64,
-            "recall_start": recall_of("load"), "recall_end": recall_of("tenth"),
+            "recall_start": recall_of("load"),
+            "recall_end": if search_p99.is_some() && aborted > 0 { None } else { recall_of("tenth") },
             "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
             "recall_lowest": lowest.map(|c| c["recall"].clone()), "recall_lowest_at": lowest.map(|c| json!({"ckpt": c["ckpt"], "op": c["op"], "label": c["label"]})),
             "recall_slope_per_renewal": slope(&steady),
@@ -1307,11 +1402,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         line["aging"]["aged_minus_fresh"] = ctl["aged_minus_fresh"].clone();
         line["aging"]["fresh_control"] = ctl;
     }
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(a.req("out"))?;
-    writeln!(f, "{line}")?;
+    append_result(a, &line)?;
     println!(
         "{label} n={n} rep={rep}: load {load_s:.1}s, stream {stream_s:.1}s, effort {effort}, recall min {recall_min:.3}, search p99 {:.1} ms, slowest {:.0} ms, peak {} MB (anon {} + file {}), meets limits: {}",
         p99 as f64 / 1000.0,
@@ -1333,6 +1424,129 @@ mod tests {
     use super::*;
 
     const GRID: [f64; 6] = [10.0, 20.0, 40.0, 80.0, 160.0, 320.0];
+
+    #[test]
+    fn search_p99_stops_only_when_the_best_possible_finish_fails() {
+        let mut single_stall = SearchP99::new(100_000, 10_258);
+        assert!(!single_stall.record(30_000_001));
+        assert_eq!(single_stall.over, 1);
+        let empty = SearchP99::new(100_000, 0);
+        assert_eq!(empty.allowed, 0);
+        for n in [
+            1, 50, 51, 52, 100, 101, 151, 152, 10_258, 103_764, 52_816, 528_344,
+        ] {
+            let mut guard = SearchP99::new(100_000, n);
+            assert!(!guard.record(100_000));
+            for _ in 0..guard.allowed {
+                assert!(!guard.record(100_001));
+            }
+            let mut best = vec![100_000; n];
+            best[..guard.allowed].fill(100_001);
+            assert_eq!(pct(&mut best, 0.99), 100_000, "n={n}");
+            assert!(guard.record(100_001));
+            best[0] = 100_001;
+            assert_eq!(pct(&mut best, 0.99), 100_001, "n={n}");
+        }
+    }
+
+    #[test]
+    fn planned_searches_and_aging_turnover_follow_the_seeded_streams() {
+        for (mix, n, ops, searches) in [
+            ("write", 100_000, 93_700, 10_258),
+            ("write", 1_000_000, 939_920, 103_764),
+            ("growth", 10_000, 9_900, 1_928),
+            ("growth", 100_000, 100_110, 19_987),
+            ("growth", 1_000_000, 999_380, 198_973),
+        ] {
+            let stream = truth::Stream {
+                n,
+                ops,
+                seed: 3,
+                mix: mix.into(),
+                settle_ops: 0,
+            };
+            assert_eq!(stream.shape().searches, searches);
+        }
+        for (mix, n, ops, settle_ops, searches, turnover) in [
+            ("aging", 100_000, 263_940, 16_479, 52_816, 263_931),
+            ("aging", 1_000_000, 2_639_570, 163_873, 528_344, 2_639_551),
+            ("window", 10_000, 33_230, 2_385, 6_579, 33_217),
+            ("window", 100_000, 332_910, 23_078, 66_339, 332_884),
+            ("window", 1_000_000, 3_333_280, 233_934, 666_343, 3_333_278),
+        ] {
+            let stream = truth::Stream {
+                n,
+                ops,
+                seed: 3,
+                mix: mix.into(),
+                settle_ops,
+            };
+            let plan = stream.aging().unwrap();
+            let spec = plan.spec;
+            spec.validate().unwrap();
+            let shape = stream.shape();
+            assert_eq!(shape.searches, searches);
+            assert_eq!(shape.deletes, shape.adds);
+            let mut w = Aging::replay(plan, shape.rows - shape.updates);
+            let burst_end = spec.burst_at() + spec.burst_len();
+            let mut refill = None;
+            let mut last_original = None;
+            for i in 1..=ops {
+                if let Op::Delete(id) = w.next_op()
+                    && id as usize == n
+                {
+                    last_original = Some(i);
+                }
+                if i > burst_end && w.len() == n && refill.is_none() {
+                    refill = Some(i - burst_end);
+                }
+            }
+            assert_eq!(refill, Some(settle_ops));
+            assert_eq!(last_original, Some(turnover));
+            assert_eq!(w.len(), n);
+            if mix == "window" {
+                assert!(w.blends.is_empty());
+                assert!(w.map.keys().all(|id| *id as usize > n));
+                assert_eq!(
+                    shape.rows,
+                    match n {
+                        10_000 => 33_287,
+                        100_000 => 333_127,
+                        _ => 3_333_871,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn falling_file_rss_offsets_anon_growth_in_the_total() {
+        let base = Now {
+            anon_kib: 100,
+            file_kib: 80,
+            shmem_kib: 20,
+            total_kib: 200,
+        };
+        let end = Now {
+            anon_kib: 160,
+            file_kib: 40,
+            shmem_kib: 20,
+            total_kib: 220,
+        };
+        let peak = memstat::Peak {
+            anon: end.anon_kib,
+            file: base.file_kib,
+            sampled: end.total_kib,
+            hwm: end.total_kib,
+        };
+        let reading = library_rss(end, base);
+        assert_eq!(
+            reading,
+            json!({"anon_kib": 60, "file_kib": 0, "shmem_kib": 0, "total_kib": 20})
+        );
+        assert_eq!(reading["total_kib"], library_peak(peak, base)["total_kib"]);
+        assert_eq!(library_rss(Now::default(), base)["total_kib"], 0);
+    }
 
     #[test]
     fn fresh_control_matches_adjusted_effort_only_when_reported() {
