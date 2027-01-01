@@ -20,4 +20,4 @@ This CPU benchmark compares [14 vector search libraries](docs/libraries.md) on a
 
 [Run the benchmark](docs/paired.md#reproduce-the-comparison) · [Add a library](docs/adding-a-library.md) · [Compare with other benchmarks](docs/related-work.md)
 
-[Cite the release](https://doi.org/10.5281/zenodo.25678800) · [Report an issue](https://github.com/humemai/streaming-vector-bench/issues) · [Apache-2.0](https://github.com/humemai/streaming-vector-bench/blob/main/LICENSE)
+[Cite](https://github.com/humemai/streaming-vector-bench/blob/main/CITATION.cff) · [Report an issue](https://github.com/humemai/streaming-vector-bench/issues) · [Apache-2.0](https://github.com/humemai/streaming-vector-bench/blob/main/LICENSE)

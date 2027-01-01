@@ -9,7 +9,10 @@ authors:
     affiliation: HumemAI
 version: 27.1.0
 date-released: 2027-01-01
-doi: 10.5281/zenodo.25678800
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25678800
+    description: "All releases of streaming-vector-bench"
 repository-code: "https://github.com/humemai/streaming-vector-bench"
 license: Apache-2.0
 keywords:

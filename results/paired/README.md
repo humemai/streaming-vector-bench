@@ -49,8 +49,10 @@ Rebuild a table from the published files:
 
 ```bash
 uv run --no-project python kit/direct.py report --dataset cohere --size 100k \
-    --evidence results/paired/evidence results/paired/runs/cohere/100k
+    --evidence results/paired/evidence results/paired/runs/cohere/100k results/paired/excluded/cohere
 ```
+
+The last folder holds the attempt that was thrown out, which the table lists and does not count. The other three tables have none, so leave it out for them.
 
 ## Source of each run
 

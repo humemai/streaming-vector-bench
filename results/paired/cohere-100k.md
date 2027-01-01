@@ -52,4 +52,4 @@ No qualifying runs.
 
 ## Excluded attempts
 
-None.
+- lance-100k-aging-r1 (disk waits)

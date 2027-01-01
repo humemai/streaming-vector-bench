@@ -12,4 +12,4 @@ Each file holds three readings in KiB, the library's share of the process as in 
 
 Across the runs, `as_scored` is 1.00 times the first checkpoint of the matching run in the median (range 0.51 to 2.09). In 10 of 64 cases and workloads, `drained_trimmed` is more than a tenth below `as_scored` (median of three runs), the most for ScaNN on SIFT 100K, where 15% remains.
 
-[`driver.patch`](driver.patch) is the change to the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` that takes these readings. The patched driver writes one record to `--out` and replaces the file, so give it a new path.
+[`driver.patch`](driver.patch) is the change to the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` that takes these readings. Set `SVB_NEW_INDEX_ONLY=1` to take them; without it the patched driver runs the full benchmark. The patched driver writes one record to `--out` and replaces the file, so give it a new path.
