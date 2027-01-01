@@ -38,7 +38,7 @@ Compare libraries within one table and one workload. Data and distance function 
 | Path | Holds |
 | --- | --- |
 | `runs/<dataset>/<size>/` | The files of the 233 counted runs. `write` is growth and `aging` is the sliding window. |
-| `evidence/` | The tuning sweeps that chose each library's number width (no rescoring) |
+| `evidence/` | The tuning sweeps that chose each library's number width (no rescoring), and in [`binaries.tsv`](evidence/binaries.tsv) the binaries behind each |
 | `overlap-*.json` | What ran beside each run, and how each attempt was counted |
 | [`controls/`](controls/README.md) | Solo against shared runs on the same host |
 | [`new-index/`](new-index/README.md) | Memory of each index built again, before and after freed memory is released |
@@ -53,6 +53,10 @@ uv run --no-project python kit/direct.py report --dataset cohere --size 100k \
 ```
 
 The last folder holds the attempt that was thrown out, which the table lists and does not count. The other three tables have none, so leave it out for them.
+
+## Binaries behind the tuning sweeps
+
+[`evidence/binaries.tsv`](evidence/binaries.tsv) names, for every sweep, what made it and the SHA-256 of the driver and adapter binaries, as recorded at the time. 41 sweeps are the tuning of a growth run. The other 35 come from screening jobs, which tune and stop, with a separate tuner built at [`30e3a8ed`](https://github.com/humemai/streaming-vector-bench/commit/30e3a8edc9acc25a50cb416bbb8d8f5e43ee767a). Every screening job used an adapter binary that counted runs also used. SVS has 8-bit codes only in its plain index, so its 8-bit sweeps on Cohere use that build, as its SIFT runs do.
 
 ## Source of each run
 
