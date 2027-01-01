@@ -1,0 +1,102 @@
+{
+ "adapter": {
+  "abi": 1,
+  "add_before_build": false,
+  "borrows_vectors": false,
+  "code_note": "HGraph; scalar codes trained per dimension, or base rabitq8: a 1-bit RaBitQ filter code and 7 more bits",
+  "code_widths": [
+   4,
+   8,
+   16,
+   32
+  ],
+  "commit": "e18db3eb05b645b26a122c34196bd1af58a1c778",
+  "cpu_features": [
+   "x86_64",
+   "avx2",
+   "fma"
+  ],
+  "delete_note": "a delete only marks (never returned by a search); bk_maintain force removes remove_batch marked rows in one call: neighbours are pruned again, the last rows move into the holes, storage shrinks. base rabitq8 or remove_batch 0: the marks stay, the space is not reclaimed",
+  "effort_auto": false,
+  "effort_grid": [
+   10,
+   20,
+   30,
+   40,
+   60,
+   80,
+   100,
+   120,
+   160,
+   200,
+   240,
+   320,
+   400,
+   480,
+   640,
+   800,
+   1000
+  ],
+  "effort_name": "ef_search",
+  "filters": true,
+  "language": "c++",
+  "library_simd": [
+   "avx2"
+  ],
+  "license": "Apache-2.0",
+  "maintain": true,
+  "maintain_concurrent": true,
+  "metrics": [
+   "l2",
+   "cosine"
+  ],
+  "name": "vsag",
+  "native_delete": true,
+  "native_update": true,
+  "persist": true,
+  "rerank": "a float16 (or float32) copy in ram, or none: by params",
+  "search_beside_write": true,
+  "vectors": "ram",
+  "version": "v1.1.0"
+ },
+ "as_scored": {
+  "anon_kib": 123696,
+  "file_kib": 3324,
+  "shmem_kib": 0,
+  "total_kib": 127020
+ },
+ "borrowed_bytes_load": null,
+ "borrows_vectors": false,
+ "cpus_allowed": "0-7",
+ "drain_complete": true,
+ "drain_s": 0.001101182,
+ "drained_trimmed": {
+  "anon_kib": 120832,
+  "file_kib": 3324,
+  "shmem_kib": 0,
+  "total_kib": 124156
+ },
+ "driver_load_block_kib": 300000,
+ "label": "vsag-100k-aging-r3",
+ "load_s": 64.931959671,
+ "maintain_failed": false,
+ "mix": "window",
+ "n": 100000,
+ "params": {
+  "base": "sq8",
+  "capacity_hint": 105002,
+  "ef_construction": 400,
+  "max_degree": 64,
+  "remove_batch": 0,
+  "rerank": "none"
+ },
+ "recall": 0.9702,
+ "rep": 1,
+ "setting": 137.0,
+ "trimmed": {
+  "anon_kib": 120828,
+  "file_kib": 3324,
+  "shmem_kib": 0,
+  "total_kib": 124152
+ }
+}

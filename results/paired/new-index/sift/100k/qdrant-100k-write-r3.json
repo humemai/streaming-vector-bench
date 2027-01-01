@@ -1,0 +1,97 @@
+{
+ "adapter": {
+  "abi": 1,
+  "add_before_build": true,
+  "borrows_vectors": false,
+  "code_note": "params quantization=tq8 (default; TurboQuant 8 bit, codes pinned in RAM), sq8 (int8 scalar quantization, quantile 0.99, pinned), tq1tq8 (TurboQuant 1 bit pinned, then a check against a TurboQuant 8-bit vector store, no float32), tq8only (that 8-bit store alone, searched and indexed directly), or none; params search_threads (default: the library's own number); rows that are not yet in an HNSW segment are searched by their codes under tq8, tq8only (the 8-bit store), and tq1tq8, and as float32 under sq8 and none",
+  "code_widths": [
+   32,
+   8,
+   1
+  ],
+  "commit": "76a738b6c1f8be4bd8204ff7599e2188ac9398f49b8df18c82a27cda171870d0",
+  "cpu_features": [
+   "x86_64",
+   "sse4.2",
+   "avx",
+   "avx2",
+   "fma",
+   "f16c"
+  ],
+  "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, and a flush at most every 5 s) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
+  "effort_auto": false,
+  "effort_grid": [
+   10,
+   16,
+   24,
+   32,
+   48,
+   64,
+   96,
+   128,
+   192,
+   256,
+   384,
+   512,
+   768
+  ],
+  "effort_name": "hnsw_ef of every segment; with rescore of tq8 or sq8 the whole beam is rescored (oversampling = ef / k)",
+  "filters": true,
+  "language": "rust",
+  "license": "Apache-2.0",
+  "maintain": true,
+  "maintain_concurrent": true,
+  "metrics": [
+   "l2",
+   "cosine"
+  ],
+  "name": "qdrant-edge",
+  "native_delete": true,
+  "native_update": true,
+  "persist": true,
+  "poll_is_maintenance": true,
+  "rerank": "tq8only and none: none; tq8 and sq8: codes only (rescore false, default), or fp32 mapped, the whole beam (rescore true); tq1tq8: the 8-bit store (default), oversampling none (default), a factor, or beam",
+  "search_beside_write": true,
+  "vectors": "mapped",
+  "version": "0.10.0"
+ },
+ "as_scored": {
+  "anon_kib": 31632,
+  "file_kib": 41296,
+  "shmem_kib": 0,
+  "total_kib": 72928
+ },
+ "borrowed_bytes_load": null,
+ "borrows_vectors": false,
+ "cpus_allowed": "0-7",
+ "drain_complete": true,
+ "drain_s": 0.001137901,
+ "drained_trimmed": {
+  "anon_kib": 31444,
+  "file_kib": 41296,
+  "shmem_kib": 0,
+  "total_kib": 72740
+ },
+ "driver_load_block_kib": 50000,
+ "label": "qdrant-100k-write-r3",
+ "load_s": 1.790217334,
+ "maintain_failed": false,
+ "mix": "growth",
+ "n": 100000,
+ "params": {
+  "capacity_hint": 126121,
+  "ef_construct": 100,
+  "m": 16,
+  "quantization": "tq8only",
+  "rescore": false
+ },
+ "recall": 0.9703,
+ "rep": 1,
+ "setting": 68.0,
+ "trimmed": {
+  "anon_kib": 31448,
+  "file_kib": 41296,
+  "shmem_kib": 0,
+  "total_kib": 72744
+ }
+}

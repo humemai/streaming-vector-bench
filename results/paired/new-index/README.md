@@ -1,0 +1,15 @@
+# Memory of a new index
+
+The resident memory a run reports at its first checkpoint can include memory that the library freed while building and that the C allocator still holds. To see how much, each of the 192 runs of the passing cases was built a second time on the same host with the same settings, and stopped before the stream. Nothing here is timed.
+
+Each file holds three readings in KiB, the library's share of the process as in the runs:
+
+| Field | Read |
+| --- | --- |
+| `as_scored` | As a run reads it at its first checkpoint |
+| `trimmed` | After glibc was asked to return freed memory (`malloc_trim`) |
+| `drained_trimmed` | After background maintenance drained, and another `malloc_trim` |
+
+Across the runs, `as_scored` is 1.00 times the first checkpoint of the matching run in the median (range 0.51 to 2.09). In 10 of 64 cases and workloads, `drained_trimmed` is more than a tenth below `as_scored` (median of three runs), the most for ScaNN on SIFT 100K, where 15% remains.
+
+[`driver.patch`](driver.patch) is the change to the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` that takes these readings.

@@ -41,6 +41,7 @@ Compare libraries within one table and one workload. Data and distance function 
 | `evidence/` | The tuning sweeps that chose each library's number width (no rescoring) |
 | `overlap-*.json` | What ran beside each run, and how each attempt was counted |
 | [`controls/`](controls/README.md) | Solo against shared runs on the same host |
+| [`new-index/`](new-index/README.md) | Memory of each index built again, before and after freed memory is released |
 
 Attempts made before the precision change in [#920](https://github.com/humemai/streaming-vector-bench/issues/920), and one attempt thrown out for disk waits, are not counted. The overlap files list them.
 
