@@ -1,0 +1,91 @@
+{
+ "adapter": {
+  "abi": 1,
+  "borrows_vectors": false,
+  "code_note": "float32, no quantization",
+  "code_widths": [
+   32
+  ],
+  "commit": "ca426729609b3221563047ceb269cc1213e0d376",
+  "cpu_features": [
+   "x86_64",
+   "avx2",
+   "fma"
+  ],
+  "delete_note": "markDelete leaves the row in the graph as a stepping stone; add(replace_deleted=true) reuses the slot of one deleted row; space of deleted rows is never returned",
+  "effort_auto": false,
+  "effort_grid": [
+   10,
+   20,
+   30,
+   40,
+   60,
+   80,
+   100,
+   120,
+   160,
+   200,
+   240,
+   320,
+   400,
+   480,
+   640,
+   800,
+   1000
+  ],
+  "effort_name": "ef (search beam)",
+  "filters": true,
+  "language": "c++",
+  "license": "Apache-2.0",
+  "maintain": false,
+  "maintain_concurrent": false,
+  "metrics": [
+   "l2",
+   "cosine"
+  ],
+  "name": "hnswlib",
+  "native_delete": true,
+  "native_update": true,
+  "persist": true,
+  "rerank": "none: the graph walk is on the full float32 vectors",
+  "vectors": "ram",
+  "version": "0.8.0+"
+ },
+ "as_scored": {
+  "anon_kib": 802440,
+  "file_kib": 548,
+  "shmem_kib": 0,
+  "total_kib": 802988
+ },
+ "borrowed_bytes_load": null,
+ "borrows_vectors": false,
+ "cpus_allowed": "0-7",
+ "drain_complete": true,
+ "drain_s": 1.818e-06,
+ "drained_trimmed": {
+  "anon_kib": 754128,
+  "file_kib": 548,
+  "shmem_kib": 0,
+  "total_kib": 754676
+ },
+ "driver_load_block_kib": 500000,
+ "label": "hnswlib-1m-write-r3",
+ "load_s": 134.787364776,
+ "maintain_failed": false,
+ "mix": "growth",
+ "n": 1000000,
+ "params": {
+  "M": 16,
+  "capacity_hint": 1260007,
+  "ef_construction": 200
+ },
+ "recall": 0.9718,
+ "rep": 1,
+ "setting": 81.0,
+ "trimmed": {
+  "anon_kib": 754128,
+  "file_kib": 548,
+  "shmem_kib": 0,
+  "total_kib": 754676
+ }
+}

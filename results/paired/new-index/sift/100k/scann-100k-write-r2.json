@@ -1,0 +1,98 @@
+{
+ "adapter": {
+  "abi": 1,
+  "add_before_build": false,
+  "borrows_vectors": false,
+  "code_note": "reordered: AH 4 bits per 2 dimensions. Direct: AH 8 bits per dimension or float32 tree, bfloat16 exhaustive",
+  "code_widths": [
+   4,
+   8,
+   16,
+   32
+  ],
+  "commit": "b58316bfe718ba898b4a6f332624186b17140061",
+  "cpu_features": [
+   "x86_64",
+   "avx2",
+   "fma"
+  ],
+  "delete_note": "the row is removed at once, the last row moves into its place; partitions are reassigned, split and shrunk inline by IncrementalMaintenance after each write",
+  "effort_auto": true,
+  "effort_grid": [
+   1,
+   2,
+   4,
+   8,
+   12,
+   16,
+   24,
+   32,
+   48,
+   64,
+   96,
+   128,
+   192,
+   256,
+   384,
+   512,
+   768,
+   1024,
+   2048,
+   5000
+  ],
+  "effort_name": "leaves_to_search (partitions searched)",
+  "filters": true,
+  "language": "c++",
+  "license": "Apache-2.0",
+  "maintain": false,
+  "maintain_concurrent": false,
+  "metrics": [
+   "l2",
+   "cosine"
+  ],
+  "name": "scann",
+  "native_delete": true,
+  "native_update": true,
+  "persist": true,
+  "rerank": "float32 in ram (params reorder: bfloat16, int8 or none)",
+  "vectors": "ram",
+  "version": "1.4.2+"
+ },
+ "as_scored": {
+  "anon_kib": 192880,
+  "file_kib": 7144,
+  "shmem_kib": 0,
+  "total_kib": 200024
+ },
+ "borrowed_bytes_load": null,
+ "borrows_vectors": false,
+ "cpus_allowed": "0-7",
+ "drain_complete": true,
+ "drain_s": 2.814e-06,
+ "drained_trimmed": {
+  "anon_kib": 27288,
+  "file_kib": 7144,
+  "shmem_kib": 0,
+  "total_kib": 34432
+ },
+ "driver_load_block_kib": 50000,
+ "label": "scann-100k-write-r2",
+ "load_s": 17.003801033,
+ "maintain_failed": false,
+ "mix": "growth",
+ "n": 100000,
+ "params": {
+  "capacity_hint": 126121,
+  "code_bits": 8,
+  "reorder": "none"
+ },
+ "recall": 0.9713,
+ "rep": 1,
+ "setting": 49.0,
+ "trimmed": {
+  "anon_kib": 27288,
+  "file_kib": 7144,
+  "shmem_kib": 0,
+  "total_kib": 34432
+ }
+}

@@ -1,0 +1,92 @@
+{
+ "adapter": {
+  "abi": 1,
+  "borrows_vectors": false,
+  "code_note": "params dtype: f32 (default), bf16, f16, i8. i8 is cosine only: usearch stores trunc(127*x/|x|), so it drops the length and keeps about 5 levels per component at 768 dimensions",
+  "code_widths": [
+   32,
+   16,
+   8
+  ],
+  "commit": "a985f77553d2d58d5ef1516eafaae81480bb3c30",
+  "cpu_features": [
+   "x86_64",
+   "avx2",
+   "fma"
+  ],
+  "delete_note": "remove puts the slot on the free list and marks the node; searches skip it, it stays in the graph; the next add takes the oldest free slot and re-links it (stale incoming edges stay: a TODO in usearch's update); compact reorders slots and keeps freed nodes, isolate is a full scan that only helps between a remove and the add that reuses the slot, so neither is used; memory is never returned",
+  "effort_auto": false,
+  "effort_grid": [
+   16,
+   24,
+   32,
+   48,
+   64,
+   96,
+   128,
+   192,
+   256,
+   384,
+   512,
+   768,
+   1024,
+   1536,
+   2048
+  ],
+  "effort_name": "expansion_search (beam width)",
+  "filters": true,
+  "language": "c++",
+  "license": "Apache-2.0",
+  "maintain": false,
+  "maintain_concurrent": false,
+  "metrics": [
+   "l2",
+   "cosine"
+  ],
+  "name": "usearch",
+  "native_delete": true,
+  "native_update": false,
+  "persist": true,
+  "rerank": "none: the graph walk and the result distances use the stored scalars",
+  "vectors": "ram",
+  "version": "2.26.6"
+ },
+ "as_scored": {
+  "anon_kib": 182616,
+  "file_kib": 620,
+  "shmem_kib": 0,
+  "total_kib": 183236
+ },
+ "borrowed_bytes_load": null,
+ "borrows_vectors": false,
+ "cpus_allowed": "0-7",
+ "drain_complete": true,
+ "drain_s": 2.768e-06,
+ "drained_trimmed": {
+  "anon_kib": 175352,
+  "file_kib": 620,
+  "shmem_kib": 0,
+  "total_kib": 175972
+ },
+ "driver_load_block_kib": 300000,
+ "label": "usearch-100k-aging-r3",
+ "load_s": 42.148284473,
+ "maintain_failed": false,
+ "mix": "window",
+ "n": 100000,
+ "params": {
+  "capacity_hint": 105002,
+  "connectivity": 16,
+  "dtype": "bf16",
+  "expansion_add": 128
+ },
+ "recall": 0.9688,
+ "rep": 1,
+ "setting": 285.0,
+ "trimmed": {
+  "anon_kib": 175352,
+  "file_kib": 620,
+  "shmem_kib": 0,
+  "total_kib": 175972
+ }
+}

@@ -1,0 +1,539 @@
+[
+ {
+  "label": "solo6-c-hnswlib-100k-write-r1",
+  "job": [
+   1798468501.4624527,
+   1798468745.4321709
+  ],
+  "stream": [
+   1798468528.3467228,
+   1798468733.5941505
+  ],
+  "p99_us": 1415,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 24,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 11548,
+   "cpu": 186160,
+   "memory": 22502
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "125.2 s of CPU time, 0.51 cores busy on average, 0.95 at the peak",
+   "Memory": "846.9 MB at the peak, page cache included",
+   "Host memory traffic": "2.7 GiB/s average, 2.9 GiB/s peak",
+   "Host disk traffic": "0.2 MiB/s average, 0.4 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, memory 0.0 s, the disk 0.0 s",
+   "Host heat": "package 61 °C to 70 °C"
+  },
+  "overlap_s": 205.24742770195007,
+  "fraction": 1.0
+ },
+ {
+  "label": "share6-s-usearch-100k-write-r1",
+  "job": [
+   1798468807.3402355,
+   1798469024.7756724
+  ],
+  "stream": [
+   1798468821.1442263,
+   1798469022.5449984
+  ],
+  "p99_us": 228,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 80,
+   "cpu": 136343,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "35.1 s of CPU time, 0.14 cores busy on average, 0.29 at the peak",
+   "Memory": "140.3 MB at the peak, page cache included",
+   "Host memory traffic": "5.7 GiB/s average, 6.9 GiB/s peak",
+   "Host disk traffic": "0.1 MiB/s average, 0.2 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 65 °C to 74 °C"
+  }
+ },
+ {
+  "label": "share6-c-hnswlib-100k-write-r1",
+  "job": [
+   1798468808.4748366,
+   1798469052.6529088
+  ],
+  "stream": [
+   1798468835.1189618,
+   1798469040.5120642
+  ],
+  "p99_us": 1478,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 33,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 1108,
+   "cpu": 180848,
+   "memory": 3939
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "128.7 s of CPU time, 0.52 cores busy on average, 0.93 at the peak",
+   "Memory": "847.5 MB at the peak, page cache included",
+   "Host memory traffic": "5.7 GiB/s average, 6.9 GiB/s peak",
+   "Host disk traffic": "0.1 MiB/s average, 0.2 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 80 °C to 71 °C"
+  },
+  "overlap_s": 130.61429715156555,
+  "fraction": 0.635923483411118
+ },
+ {
+  "label": "share6-s-ngt-100k-write-r1",
+  "job": [
+   1798468809.527414,
+   1798469016.9322538
+  ],
+  "stream": [
+   1798468813.7601807,
+   1798469015.221893
+  ],
+  "p99_us": 296,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 2293,
+   "cpu": 133802,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "20.9 s of CPU time, 0.09 cores busy on average, 0.17 at the peak",
+   "Memory": "173.2 MB at the peak, page cache included",
+   "Host memory traffic": "5.7 GiB/s average, 6.9 GiB/s peak",
+   "Host disk traffic": "0.1 MiB/s average, 0.2 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 82 °C to 70 °C"
+  }
+ },
+ {
+  "label": "share6-c-diskann3-100k-write-r1",
+  "job": [
+   1798468872.6295857,
+   1798469096.2200181
+  ],
+  "stream": [
+   1798468884.607596,
+   1798469087.4941103
+  ],
+  "p99_us": 334,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 23,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 473,
+   "cpu": 183712,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "65.4 s of CPU time, 0.27 cores busy on average, 0.48 at the peak",
+   "Memory": "657.6 MB at the peak, page cache included",
+   "Host memory traffic": "7.2 GiB/s average, 8.4 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0.1 MiB/s peak",
+   "All tasks stalled": "a core 0.2 s, the disk 0.0 s",
+   "Host heat": "package 66 °C to 67 °C"
+  }
+ },
+ {
+  "label": "solo6-c-hnswlib-100k-write-r2",
+  "job": [
+   1798469178.5080535,
+   1798469420.1407228
+  ],
+  "stream": [
+   1798469203.6049688,
+   1798469408.7660606
+  ],
+  "p99_us": 1338,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 24,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 0,
+   "cpu": 180254,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "120.7 s of CPU time, 0.50 cores busy on average, 0.91 at the peak",
+   "Memory": "847.0 MB at the peak, page cache included",
+   "Host memory traffic": "2.5 GiB/s average, 2.7 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 63 °C to 72 °C"
+  },
+  "overlap_s": 205.1610918045044,
+  "fraction": 1.0
+ },
+ {
+  "label": "share6-s-usearch-100k-write-r2",
+  "job": [
+   1798469483.396504,
+   1798469701.0822034
+  ],
+  "stream": [
+   1798469497.424458,
+   1798469698.8293233
+  ],
+  "p99_us": 216,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 2,
+   "cpu": 134636,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "35.3 s of CPU time, 0.14 cores busy on average, 0.29 at the peak",
+   "Memory": "140.3 MB at the peak, page cache included",
+   "Host memory traffic": "6.8 GiB/s average, 9.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 66 °C to 70 °C"
+  }
+ },
+ {
+  "label": "share6-c-hnswlib-100k-write-r2",
+  "job": [
+   1798469484.4717493,
+   1798469728.0144298
+  ],
+  "stream": [
+   1798469510.8681433,
+   1798469716.3170078
+  ],
+  "p99_us": 1491,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 18,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 4893,
+   "cpu": 183139,
+   "memory": 919
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "128.2 s of CPU time, 0.52 cores busy on average, 0.93 at the peak",
+   "Memory": "847.0 MB at the peak, page cache included",
+   "Host memory traffic": "6.8 GiB/s average, 9.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 84 °C to 69 °C"
+  },
+  "overlap_s": 131.42133975028992,
+  "fraction": 0.6396790758407066
+ },
+ {
+  "label": "share6-s-ngt-100k-write-r2",
+  "job": [
+   1798469485.5296712,
+   1798469692.805232
+  ],
+  "stream": [
+   1798469489.7189672,
+   1798469691.0973234
+  ],
+  "p99_us": 297,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 22,
+   "cpu": 126751,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "20.7 s of CPU time, 0.09 cores busy on average, 0.17 at the peak",
+   "Memory": "171.4 MB at the peak, page cache included",
+   "Host memory traffic": "6.8 GiB/s average, 9.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 83 °C to 70 °C"
+  }
+ },
+ {
+  "label": "share6-c-diskann3-100k-write-r2",
+  "job": [
+   1798469547.964825,
+   1798469771.3066232
+  ],
+  "stream": [
+   1798469559.6759837,
+   1798469762.5325165
+  ],
+  "p99_us": 329,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 39,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 2,
+   "cpu": 180273,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "64.8 s of CPU time, 0.27 cores busy on average, 0.47 at the peak",
+   "Memory": "640.8 MB at the peak, page cache included",
+   "Host memory traffic": "9.4 GiB/s average, 11.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 66 °C to 69 °C"
+  }
+ },
+ {
+  "label": "solo6-c-hnswlib-100k-write-r3",
+  "job": [
+   1798469853.131309,
+   1798470094.6990597
+  ],
+  "stream": [
+   1798469878.2010567,
+   1798470083.3961153
+  ],
+  "p99_us": 1314,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 29,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 1,
+   "cpu": 178343,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "120.7 s of CPU time, 0.50 cores busy on average, 0.91 at the peak",
+   "Memory": "846.7 MB at the peak, page cache included",
+   "Host memory traffic": "7.1 GiB/s average, 8.6 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0.1 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 62 °C to 75 °C"
+  },
+  "overlap_s": 205.19505858421326,
+  "fraction": 1.0
+ },
+ {
+  "label": "share6-s-usearch-100k-write-r3",
+  "job": [
+   1798470156.989528,
+   1798470374.5917149
+  ],
+  "stream": [
+   1798470170.9350731,
+   1798470372.342808
+  ],
+  "p99_us": 214,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 2119,
+   "cpu": 134816,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "35.2 s of CPU time, 0.14 cores busy on average, 0.29 at the peak",
+   "Memory": "140.3 MB at the peak, page cache included",
+   "Host memory traffic": "11 GiB/s average, 20.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 67 °C to 69 °C"
+  }
+ },
+ {
+  "label": "share6-c-hnswlib-100k-write-r3",
+  "job": [
+   1798470158.230562,
+   1798470401.9949293
+  ],
+  "stream": [
+   1798470184.5646374,
+   1798470390.0146224
+  ],
+  "p99_us": 1528,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 26,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 9498,
+   "cpu": 199395,
+   "memory": 628
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "128.3 s of CPU time, 0.52 cores busy on average, 0.93 at the peak",
+   "Memory": "847.2 MB at the peak, page cache included",
+   "Host memory traffic": "11 GiB/s average, 20.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 84 °C to 70 °C"
+  },
+  "overlap_s": 131.45257234573364,
+  "fraction": 0.6398276073286542
+ },
+ {
+  "label": "share6-s-ngt-100k-write-r3",
+  "job": [
+   1798470159.281306,
+   1798470366.6601665
+  ],
+  "stream": [
+   1798470163.4757197,
+   1798470364.9372797
+  ],
+  "p99_us": 302,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 0,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 1426,
+   "cpu": 133118,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "21.2 s of CPU time, 0.09 cores busy on average, 0.17 at the peak",
+   "Memory": "171.3 MB at the peak, page cache included",
+   "Host memory traffic": "11 GiB/s average, 20.9 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0 MiB/s peak",
+   "All tasks stalled": "a core 0.1 s, the disk 0.0 s",
+   "Host heat": "package 82 °C to 74 °C"
+  }
+ },
+ {
+  "label": "share6-c-diskann3-100k-write-r3",
+  "job": [
+   1798470221.587463,
+   1798470444.8244507
+  ],
+  "stream": [
+   1798470233.4847074,
+   1798470436.3700573
+  ],
+  "p99_us": 347,
+  "failure": "",
+  "major_faults": 0,
+  "slow_faults": 0,
+  "quota_periods_throttled": 29,
+  "heat": 0.0,
+  "waits_us": {
+   "io": 683,
+   "cpu": 193406,
+   "memory": 0
+  },
+  "tower": {
+   "Host": "ex63",
+   "Estimate": "7 min",
+   "Run time": "4 min",
+   "Asked for": "reserves: cpu 2 · 8 GiB",
+   "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+   "CPU": "65.1 s of CPU time, 0.27 cores busy on average, 0.47 at the peak",
+   "Memory": "648.7 MB at the peak, page cache included",
+   "Host memory traffic": "6.1 GiB/s average, 6.2 GiB/s peak",
+   "Host disk traffic": "0 MiB/s average, 0.1 MiB/s peak",
+   "All tasks stalled": "a core 0.2 s, the disk 0.0 s",
+   "Host heat": "package 66 °C to 66 °C"
+  }
+ }
+]

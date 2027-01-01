@@ -1,0 +1,13 @@
+{
+ "Host": "ex63",
+ "Estimate": "57 min",
+ "Run time": "41 min",
+ "Asked for": "reserves: cpu 2 · 22 GiB",
+ "Timing": "Timed at start. Sharing keeps hosts busy. The study decides when to repeat a measurement. Overlap alone does not invalidate it.",
+ "CPU": "1647.7 s of CPU time, 0.66 cores busy on average, 1.99 at the peak",
+ "Memory": "8.1 GB at the peak, page cache included",
+ "Host memory traffic": "8.8 GiB/s average, 29.5 GiB/s peak",
+ "Host disk traffic": "0.2 MiB/s average, 2.8 MiB/s peak",
+ "All tasks stalled": "a core 1.9 s, memory 0.8 s, the disk 0.0 s",
+ "Host heat": "package 60 °C to 63 °C"
+}

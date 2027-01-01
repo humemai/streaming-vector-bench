@@ -1,0 +1,31 @@
+--- a/driver/src/driver.rs
++++ b/driver/src/driver.rs
+@@ -845,6 +845,28 @@
+         ckpt0["adapter_stats"] = as_json(&idx.stats()?);
+     }
+ 
++    // Memory check on the new index, not part of a scored run: the reading a scored run takes at checkpoint 0, the same reading after
++    // freed heap memory has gone back, and after maintenance has drained and the heap is trimmed again (as the end-of-run reading is).
++    if std::env::var_os("SVB_NEW_INDEX_ONLY").is_some() {
++        let as_scored = ckpt0["library"].clone();
++        memstat::trim_heap();
++        let trimmed = library_rss(memstat::now(), base_after_load);
++        let mut m = Maint::start(idx.clone());
++        let drain = m.drain(max_drain);
++        let failed = m.error();
++        memstat::trim_heap();
++        let drained = library_rss(memstat::now(), base_after_load);
++        let line = json!({
++            "label": label, "adapter": caps.raw, "params": pj, "mix": mix, "n": n, "rep": rep, "setting": effort, "recall": r0,
++            "as_scored": as_scored, "trimmed": trimmed, "drained_trimmed": drained,
++            "drain_s": drain.wall_s, "drain_complete": drain.complete, "maintain_failed": failed.is_some(),
++            "borrowed_bytes_load": stats_load["borrowed_bytes"], "borrows_vectors": caps.borrows_vectors,
++            "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
++            "cpus_allowed": cpus_allowed, "load_s": load_s,
++        });
++        fs::write(a.req("out"), format!("{line}\n"))?;
++        return Ok(());
++    }
+     let io_tune = io_since(io2);
+     let peak_tune = sampler.close(2, || {});
+     let io_save_and_tune = match io2 {
