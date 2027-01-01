@@ -10,7 +10,7 @@ This CPU benchmark compares [14 vector search libraries](docs/libraries.md) on a
 
 14 libraries at 100K and 1M rows, under growth and a sliding window, at 500 mixed operations per second with no rescoring. **DiskANN3, hnswlib, and Qdrant Edge** kept search p99, waiting included, at or under 100 ms in every run at both sizes on both datasets.
 
-[Pass and fail for every library](results/paired/README.md) · [Method](docs/paired.md)
+[Pass and fail for every library](https://github.com/humemai/streaming-vector-bench/blob/main/results/paired/README.md) · [Method](docs/paired.md)
 
 ### Cohere, release 26.12.0
 

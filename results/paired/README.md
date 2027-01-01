@@ -1,6 +1,6 @@
 # Cohere and SIFT under the same load
 
-14 vector search libraries and an exact scan, searched while their vectors change, at 100,000 and one million vectors of Cohere (cosine, 768 dimensions) and SIFT (squared L2, 128 dimensions). Each run offers 500 operations per second with two CPUs' worth of time. [The method](../../docs/paired.md) has the workloads and every setting.
+14 vector search libraries and, as a reference, an exhaustive scan of 8-bit codes, searched while their vectors change, at 100,000 and one million vectors of Cohere (cosine, 768 dimensions) and SIFT (squared L2, 128 dimensions). Each run offers 500 operations per second with two CPUs' worth of time. [The method](../../docs/paired.md) has the workloads and every setting.
 
 A library passes a dataset and size when three runs of the growth workload and three of the sliding window all keep the 99th percentile of search time, waiting included, at or under 100 ms, with no crash, memory kill, or invalid result. 32 of 56 cases pass. DiskANN3, hnswlib, and Qdrant Edge pass all four.
 
@@ -20,7 +20,7 @@ A library passes a dataset and size when three runs of the growth workload and t
 | ScaNN | out of memory | pass | out of memory | out of memory |
 | JVector | too slow | too slow | too slow | too slow |
 | Lance | too slow | too slow | too slow | too slow |
-| Exact scan (reference) | too slow | pass | too slow | too slow |
+| Scan of 8-bit codes (reference) | too slow | pass | too slow | too slow |
 
 ## Tables
 
@@ -43,7 +43,7 @@ Compare libraries within one table and one workload. Data and distance function 
 | [`controls/`](controls/README.md) | Solo against shared runs on the same host |
 | [`new-index/`](new-index/README.md) | Memory of each index built again, before and after freed memory is released |
 
-Attempts made before the precision change in [#920](https://github.com/humemai/streaming-vector-bench/issues/920), and one attempt thrown out for disk waits, are not counted. The overlap files list them.
+Of the 233 counted runs, 196 are from the first series and were left unchanged by the precision change in [#920](https://github.com/humemai/streaming-vector-bench/issues/920), and 37 were run after it. The 18 runs it replaced are not counted. Neither is one Lance attempt on Cohere 100K, thrown out for disk waits: 1 of its 813 searches took over 2 ms with a major page fault, more than one in 1,000, and it did not reach its memory limit. [Its files](excluded/cohere/lance-100k-aging-r1/) are kept. The overlap files list every attempt.
 
 Rebuild a table from the published files:
 
@@ -72,4 +72,4 @@ All runs use the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f`. Each adap
 | ScaNN | `c7e4e63c4d2c5a25e5f3ad51ebb955de38b3905f` |
 | JVector | `52bb8df2374a2fd032bd79aa2c7ead49c6f250ab` |
 | Lance | `0702dc7189d3401c7bc49370588f3c1a2261b6bc` |
-| Exact scan (reference) | `52bb8df2374a2fd032bd79aa2c7ead49c6f250ab` |
+| Scan of 8-bit codes (reference) | `52bb8df2374a2fd032bd79aa2c7ead49c6f250ab` |

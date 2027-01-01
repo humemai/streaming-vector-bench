@@ -1,6 +1,6 @@
 # Memory of a new index
 
-The resident memory a run reports at its first checkpoint can include memory that the library freed while building and that the C allocator still holds. To see how much, each of the 192 runs of the passing cases was built a second time on the same host with the same settings, and stopped before the stream. Nothing here is timed.
+The resident memory a run reports at its first checkpoint can include memory that the library freed while building and that the C allocator still holds. To see how much, each of the 192 runs of the passing cases was built a second time on the same host with the same build settings, and stopped before the stream. Search effort was tuned again, as in every run, and came out different from the run's in 39 of the 192. Nothing here is timed.
 
 Each file holds three readings in KiB, the library's share of the process as in the runs:
 
@@ -12,4 +12,4 @@ Each file holds three readings in KiB, the library's share of the process as in 
 
 Across the runs, `as_scored` is 1.00 times the first checkpoint of the matching run in the median (range 0.51 to 2.09). In 10 of 64 cases and workloads, `drained_trimmed` is more than a tenth below `as_scored` (median of three runs), the most for ScaNN on SIFT 100K, where 15% remains.
 
-[`driver.patch`](driver.patch) is the change to the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` that takes these readings.
+[`driver.patch`](driver.patch) is the change to the driver at `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` that takes these readings. The patched driver writes one record to `--out` and replaces the file, so give it a new path.
