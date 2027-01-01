@@ -2,7 +2,7 @@
 
 The resident memory a run reports at its first checkpoint can include memory that the library freed while building and that the C allocator still holds. To see how much, each of the 192 runs of the passing cases was built a second time on the same host with the same build settings, and stopped before the stream. Search effort was tuned again, as in every run, and came out different from the run's in 39 of the 192. Nothing here is timed.
 
-Each file holds three readings in KiB, the library's share of the process as in the runs:
+Each file holds three readings in KiB of the process's resident memory, less the driver's own. They leave out the vectors that the driver keeps for a library that only borrows them, as RaBitQ-Library does: add the file's `borrowed_bytes_load` (in bytes) for a total that compares with the result tables.
 
 | Field | Read |
 | --- | --- |
