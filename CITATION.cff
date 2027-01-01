@@ -9,6 +9,7 @@ authors:
     affiliation: HumemAI
 version: 27.1.0
 date-released: 2027-01-01
+doi: 10.5281/zenodo.25865323
 identifiers:
   - type: doi
     value: 10.5281/zenodo.25678800
