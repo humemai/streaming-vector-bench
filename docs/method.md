@@ -1,6 +1,6 @@
 # Method
 
-This page describes release 26.12.0. See the [Cohere and SIFT protocol](paired.md) for the new repeat rule, Java limits, and reporting commands.
+This page describes release 26.12.0. Reproduce it from that release's checkout: `kit/settings.tsv` on `main` holds the settings of the [paired series](paired.md). See the [Cohere and SIFT protocol](paired.md) for the new repeat rule, Java limits, and reporting commands.
 
 ## The two tests
 

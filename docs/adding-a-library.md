@@ -31,4 +31,4 @@ cd driver && cargo build --release
 ./target/release/streaming-bench conformance --adapter /path/to/libbk_name.so --work /path/to/scratch
 ```
 
-Then add the line to `kit/settings.tsv` with the library's own default values and their source, and run `bash kit/sums.sh`. The kit builds the pinned `COMMIT`, which does not have your adapter yet, so point it at your checkout: set `KIT_SRC=<checkout>`, run `OUT=build` and `OUT=data`, then `OUT=smoke`. A library whose effort is not a search beam width needs its own `grid=` flag.
+Then add the line to `kit/settings.tsv` with [the settings every library gets](paired.md#settings-and-search-effort) and the source of the library's link count, and run `bash kit/sums.sh`. The kit builds the pinned `COMMIT`, which does not have your adapter yet, so point it at your checkout: set `KIT_SRC=<checkout>`, run `OUT=build` and `OUT=data`, then `OUT=smoke`. A library whose effort is not a search beam width needs its own `grid=` flag.

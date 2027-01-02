@@ -612,7 +612,7 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     record = row(
         arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=paired.MIX[mix],
         cpus_allowed="0-7", cpus_requested="0-7",
-        seed=3, rate=500.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
+        seed=3, rate=500.0, threads=2, target=0.955, tune_queries=1000, tune_truth_from_file=True, effort_tune_recall=0.955,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
@@ -952,7 +952,7 @@ def test_paired_accepts_sift_only_under_its_own_metric_and_refuses_extra_labels(
         paired.collect([tmp_path], study, "sift")
 
 
-def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_path, study, capsys):
+def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_path, study, capsys, monkeypatch):
     trial = paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
     with (trial / "env.txt").open("a") as out:
         out.write("KIT overrides: KIT_ANY_HEAT\n")
@@ -961,7 +961,8 @@ def test_paired_uses_only_counted_markers_and_writes_only_labels_to_stdout(tmp_p
     (partial / "result.jsonl").write_text("")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [(trial.name, "trial override")]
-    paired.main(["next", "--dataset", "cohere", "--settings", str(tmp_path / "study.tsv"), str(tmp_path)])
+    monkeypatch.setattr(paired, "SETTINGS", tmp_path / "study.tsv")
+    paired.main(["next", "--dataset", "cohere", str(tmp_path)])
     output = capsys.readouterr()
     assert output.out.splitlines()[:2] == ["a-100k-write-r1", "a-100k-aging-r1"]
     assert "500 mixed operations/s" in output.err

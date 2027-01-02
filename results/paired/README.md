@@ -47,7 +47,7 @@ Compare libraries within one table and one workload. Data and distance function 
 
 Of the 233 counted runs, 196 are from the first series and were left unchanged by the precision change in [#920](https://github.com/humemai/streaming-vector-bench/issues/920), and 37 were run after it. The 18 runs it replaced are not counted. Neither is one Lance attempt on Cohere 100K, thrown out for disk waits: 1 of its 813 searches took over 2 ms with a major page fault, more than one in 1,000, and it did not reach its memory limit. [Its files](excluded/cohere/lance-100k-aging-r1/) are kept. The overlap files list every attempt.
 
-Rebuild a table from the published files:
+Rebuild a table from the published files, in a checkout of release 27.1.0:
 
 ```bash
 uv run --no-project python kit/direct.py report --dataset cohere --size 100k \

@@ -1,7 +1,7 @@
 """The fixed three-run Cohere and SIFT study. Run from the repository root.
 
-    uv run --no-project python kit/paired.py report --dataset cohere --settings SETTINGS RESULTS...
-    uv run --no-project python kit/paired.py next --dataset sift --settings SETTINGS RESULTS...
+    uv run --no-project python kit/paired.py report --dataset cohere RESULTS...
+    uv run --no-project python kit/paired.py next --dataset sift RESULTS...
 
 Use one dataset per call. Each run uses 500 mixed operations/s and a two-CPU quota on
 performance cores 0-7. Finish 100K before starting 1M. Across both datasets and workloads,
@@ -28,6 +28,10 @@ import summary
 DATASETS = {"cohere": ("cosine", 768), "sift": ("l2", 128)}
 CPUS = "0-7"
 RATE = 500
+# Tuned on the tuning queries with a margin of 0.005 over the 0.95 that is judged (TARGET in config.env).
+TARGET = 0.955
+# The one set of settings of the series: no option takes another, so nothing else can be reported as it.
+SETTINGS = Path(__file__).with_name("settings.tsv")
 SEARCH_P99_LIMIT_US = 100_000
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 MIX = {"write": "growth", "aging": "window"}
@@ -101,6 +105,10 @@ class Library:
     def grid(self):
         return self.flags.get("grid", GRID).replace(":", ",")
 
+    def sized(self, size):
+        """The params with SQRT_N filled in, as run_ab.sh fills it."""
+        return self.params.replace("SQRT_N", str(round(SIZES[size] ** 0.5)))
+
     def line(self, size, mix, metric, commit):
         """Reproduce the exact timed LINE for the matched study."""
         n = SIZES[size]
@@ -108,10 +116,10 @@ class Library:
         gigabytes = MEMORY[size]
         suffix = " metric l2" if metric == "l2" else ""
         return (
-            f"{self.name} {self.params} adapter {self.adapter} commit {commit} size {size} n {n} "
+            f"{self.name} {self.sized(size)} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
+            f"scored 3000+1000 effort 500+1000 target {TARGET} search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
         )
 
 
@@ -133,7 +141,7 @@ def settings(file):
                 f"{name}: unexpected flag {flag}",
             )
             flags[key] = value
-        parsed = parse(params)
+        parsed = parse(Library(name, adapter, params, flags).sized("100k"))
         require("heap_mb" not in parsed, f"{name}: set Java heaps in the JVM options")
         require(flags.get("threads", "2") == "2", f"{name}: expected two threads")
         lib = Library(name, adapter, params, flags)
@@ -167,6 +175,159 @@ def build(folder, lib, size, mix, metric, env):
     return commit, *hashes
 
 
+# The build values each adapter's statistics hold. FAISS reports neither M nor ef_construction; ScaNN's partitions are matched above.
+REPORTS = {
+    "diskann3": ("R", "max_degree", "L_build", "alpha"),
+    "hnswlib": ("M", "ef_construction"),
+    "jvector": ("M", "ef_construction", "overflow"),
+    "lance": ("m", "ef_construction", "partitions"),
+    "lucene": ("M", "beam_width"),
+    "ngt": ("edges", "epsilon_build"),
+    "qdrant": ("m", "ef_construct"),
+    "svs": ("R", "L_build"),
+    "usearch": ("connectivity", "expansion_add"),
+    "vsag": ("max_degree", "ef_construction"),
+    "zvec": ("M", "ef_construction"),
+}
+
+
+def check_storage(lib, params, stats, metric, dim):
+    """32-bit vectors and index, no rescoring, and the build values the library reports are the ones asked for."""
+    name = lib.adapter  # a label is free to differ from its adapter
+    if name in ("lance", "lucene", "qdrant"):
+        match(params, rescore=False)
+        match(stats, rescore=False)
+    if name == "lucene":
+        match(params, format="hnsw")
+        match(stats, format="hnsw", encoding="FLOAT32")
+    elif name == "faiss":
+        index = params["index"]
+        require(
+            index in (("ivfflat",) if "reference" in lib.flags else ("hnswflat", "ivfflat")), "expected a float32 index"
+        )
+        match(params, index=index, rerank_k=0)
+        match(stats, index=index, rerank_k=0, code_bytes_per_row=dim * 4)
+        if index == "ivfflat":  # with more lists a search would not be exhaustive
+            match(params, nlist=1)
+            match(stats, nlist=1)
+        require(number(stats["bytes_rerank_store"], "bytes_rerank_store") == 0, "unexpected rerank storage")
+    elif name == "diskann3":
+        match(params, repr="full", bits=32)
+        match(stats, repr="full", bits=32, rerank_f16=False)
+    else:
+        match(stats, code_bits=32)
+        if name == "scann":
+            match(params, reorder="none", code_bits=32)
+            match(stats, reorder="none", reorder_candidates=0, partitions=params["leaves"])
+        elif name == "vsag":
+            match(params, base="fp32", rerank="none")
+            match(stats, base="fp32", rerank="none")
+        elif name in ("jvector", "svs"):
+            match(params, repr="full")
+            match(stats, repr="full")
+        elif name == "usearch":
+            match(params, dtype="f32")
+            match(stats, dtype="f32")
+        elif name == "ngt":
+            match(params, object="f32")
+            match(stats, object="f32")
+        elif name == "qdrant":
+            match(params, quantization="none")
+            match(stats, quantization="none")
+            # the default, auto, builds large segments with PiPNN, which does not use ef_construct
+            match(params, indexing_algorithm="hnsw")
+            match(stats, indexing_algorithm="hnsw")
+        elif name == "lance":
+            match(params, quantization="none")
+        elif name == "zvec":
+            match(params, quantize="none")
+        else:
+            require(name == "hnswlib", f"unknown library {name}")
+    for key in REPORTS.get(name, ()):  # a record without them proves nothing about what was built
+        require(key in stats, f"the adapter's record has no {key}")
+    built = ("M", "m", "connectivity", "max_degree", "R", "edges", "ef_construction", "ef_construct", "expansion_add",
+             "beam_width", "L_build", "epsilon_build", "overflow", "partitions")  # fmt: skip
+    for key in built:
+        if key in params and key in stats:
+            match(stats, **{key: params[key]})
+    if "alpha" in params and "alpha" in stats:  # DiskANN3 reports the float32 it holds
+        require(math.isclose(stats["alpha"], params["alpha"], rel_tol=1e-6), f"unexpected alpha: {stats['alpha']!r}")
+    if name in ("qdrant", "lance"):  # these report the bottom layer itself
+        match(stats, m0=2 * params["m"])
+    off = (
+        ("rescore", False),
+        ("rerank", "none"),
+        ("rerank_f16", False),
+        ("rerank_k", 0),
+        ("reorder", "none"),
+        ("reorder_candidates", 0),
+    )
+    for key, value in off:
+        for fields in (params, stats):
+            if key in fields:
+                match(fields, **{key: value})
+
+
+def tuning(row, lib):
+    """Replay the driver's ascending grid and integer bisection, including near-best misses."""
+    grid = list(map(float, lib.grid().split(",")))
+    actual = row["effort_grid"]
+    require(isinstance(actual, list) and [number(x, "grid") for x in actual] == grid, "unexpected effort grid")
+    sweep = row["sweep"]
+    require(isinstance(sweep, list) and sweep, "missing sweep")
+    trials = iter(sweep)
+
+    def trial(effort, bisect):
+        item = next(trials, None)
+        require(isinstance(item, dict) and number(item["setting"], "setting") == effort, "incomplete or invalid sweep")
+        match(item, bisect=bisect)
+        recall = number(item["tune_recall"], "tune_recall")
+        require(recall <= 1 and recall == round(recall, 4), "invalid recall for 1000 queries at k=10")
+        return recall
+
+    recalls = []
+    for effort in grid:
+        recalls.append(trial(effort, False))
+        if recalls[-1] >= TARGET:
+            break
+    best = max(recalls)
+    met = best >= TARGET
+    need = TARGET if met else max(best - 0.002, 0.95 if best >= 0.95 else 0) - 1e-9
+    i = next(i for i, recall in enumerate(recalls) if recall >= need)
+    hi, chosen = grid[i], recalls[i]
+    if i:
+        lo = grid[i - 1]
+        if lo.is_integer() and hi.is_integer():
+            while hi - lo > max(1, math.floor(hi * 0.02)):
+                mid = math.floor((lo + hi) / 2)
+                recall = trial(mid, True)
+                if recall >= need:
+                    hi, chosen = mid, recall
+                else:
+                    lo = mid
+    require(not list(trials), "unexpected extra trials")
+    # target_met describes the grid alone, not the midpoints tried after it.
+    match(row, target_met=met)
+    require(number(row["setting"], "setting") == hi, "inconsistent chosen setting")
+    match(row, effort_tune_recall=chosen)
+
+
+def check(row, lib, failed=False):
+    """What every counted run of this series must show beside its line: the storage form and the tuning sweep."""
+    size = next(name for name, n in SIZES.items() if n == row["n"])
+    for phase in ("adapter_stats_load", "adapter_stats_end"):
+        stats = row[phase]
+        # A failed Java run may have no statistics left to read.
+        if (
+            failed
+            and lib.adapter in ("lucene", "jvector")
+            and (isinstance(stats, str) or (isinstance(stats, dict) and set(stats) == {"stats_error"}))
+        ):
+            continue
+        check_storage(lib, parse(lib.sized(size)), stats, row["metric"], row["truth"]["dim"])
+    tuning(row, lib)
+
+
 def identity(row, label, lib, size, mix, dataset, verified_launch):
     metric, dim = DATASETS[dataset]
     n = SIZES[size]
@@ -187,7 +348,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         search_p99_limit_us=SEARCH_P99_LIMIT_US,
         planned_searches=searches,
         threads=2,
-        target=0.97,
+        target=TARGET,
         tune_queries=1000,
         tune_truth_from_file=True,
     )
@@ -197,7 +358,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         adapter = "svs-plain"
     match(row["adapter"], name=adapter)
     require(metric in row["adapter"]["metrics"], "adapter does not support metric")
-    expected = parse(lib.params)
+    expected = parse(lib.sized(size))
     expected["capacity_hint"] = count(row["capacity_hint"], "capacity_hint")
     require(
         json.dumps(row["params"], sort_keys=True) == json.dumps(expected, sort_keys=True), "params differ from settings"
@@ -361,6 +522,7 @@ def figures(row, share):
         summary.peak(*summary.PHASES)(row),
         summary.at_end(row),
         share * 100,
+        number(row["effort_tune_recall"], "tuning recall"),
     )
 
 
@@ -520,6 +682,9 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
     print("Write-heavy (growth) and sliding window (window) each target 20% searches and 20% updates.\n")
     print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
+    print(
+        f"Tuning recall@10 is at the chosen effort. Below {TARGET}, no value of the effort grid reached the target.\n"
+    )
     headings = [
         "Library",
         "Size",
@@ -533,6 +698,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
         "Peak (MiB)",
         "End (MiB)",
         "Heat (%)",
+        "Tuning recall@10",
     ]
     tables = {False: [], True: []}
     status = []
@@ -550,7 +716,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
                 continue
             for mix, group in zip(summary.NAMES, groups):
                 values = zip(*(runs[label].values for label in group))
-                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 2))]
+                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 2, 4))]
                 tables["reference" in spec.flags].append([lib, size, summary.NAMES[mix], *cells])
     for reference, title in ((False, "Libraries"), (True, "Scan reference")):
         print(f"## {title}\n")
@@ -566,12 +732,14 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=("report", "next"))
     cli.add_argument("--dataset", choices=DATASETS, required=True)
-    cli.add_argument("--settings", type=Path, required=True)
+    cli.add_argument("--size", choices=SIZES, help="only this size, as the result folders of one kit hold it")
     cli.add_argument("folders", nargs="+", type=Path)
     args = cli.parse_args(argv)
     try:
-        libs = settings(args.settings)
-        runs, excluded = collect(dict.fromkeys(folder.resolve() for folder in args.folders), libs, args.dataset)
+        libs = settings(SETTINGS)
+        folders = dict.fromkeys(folder.resolve() for folder in args.folders)
+        sizes = (args.size,) if args.size else tuple(SIZES)
+        runs, excluded = collect(folders, libs, args.dataset, size_only=args.size, verify=check)
         if args.action == "next":
             print(
                 f"{RATE} mixed operations/s per run. Two-CPU quota on performance cores {CPUS}. Labels are alternatives.",
@@ -586,10 +754,10 @@ def main(argv=None):
                 file=sys.stderr,
             )
             print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
-            for label in schedule(libs, runs):
+            for label in schedule(libs, runs, sizes):
                 print(label)
         else:
-            report(libs, runs, excluded, args.dataset)
+            report(libs, runs, excluded, args.dataset, sizes)
     except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
         cli.error(str(exc))
 

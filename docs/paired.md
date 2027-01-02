@@ -2,6 +2,8 @@
 
 [Results](https://github.com/humemai/streaming-vector-bench/blob/main/results/paired/README.md)
 
+This page and `kit/` describe the series with [equal settings for every library](https://github.com/humemai/streaming-vector-bench/issues/930). The results linked above used other settings. [The 27.1.0 copy of this page](https://github.com/humemai/streaming-vector-bench/blob/27.1.0/docs/paired.md) has their method and reproduces them.
+
 [Study #900](https://github.com/humemai/streaming-vector-bench/issues/900) compares libraries at 100K and 1M live rows. Cohere uses 768-dimensional text embeddings and cosine distance. BIGANN SIFT uses 128-dimensional image descriptors and squared L2. Compare libraries within each dataset, size, and workload. Both the data and the distance function change between datasets.
 
 The [26.12.0 measurements](method.md) belong to a separate Cohere study. Exclude release runs and pilots from this comparison.
@@ -11,7 +13,7 @@ The [26.12.0 measurements](method.md) belong to a separate Cohere study. Exclude
 - For each library, dataset, and size, require **three valid runs of each workload**. All six must finish with **scheduled search p99 at most 100 ms** in every run. Report each workload's median and range. Variation alone never triggers more runs.
 - Stop that combination at its first counted failure. Record the reason and mark remaining attempts skipped. Failures include exceeding the latency limit, crashing, exhausting the memory budget, or returning a repeated, invalid, or deleted ID during a stream search. Apply the same rules to the separate FAISS scan reference.
 - Check [machine interference](#validate-parallel-runs) before counting an early stop. Save the evidence and replace only invalid attempts. Investigate an interruption without a result before classifying it.
-- [Recall@10 of 0.97](#precision-and-rescoring) guides tuning. Report later recall drops. Score against exact neighbors of the current live rows on 1,000 separate queries.
+- [Recall@10 of 0.955](#settings-and-search-effort) guides tuning, a margin of 0.005 over the 0.95 target. Report later recall drops. Score against exact neighbors of the current live rows on 1,000 separate queries.
 
 ## Operation mix
 
@@ -49,17 +51,24 @@ Schedule **500 mixed operations per second**, one every 2 ms. The [VectorDBBench
 
 For N planned searches, subtract the zero-based rank `round(0.99 × (N − 1))` (ties up) from N. This is the first disqualifying count of searches **over** 100 ms. Stop as soon as the count is reached, when even perfect remaining searches cannot rescue the run. A prefix p99 alone could reject a run that would recover. The driver option `--search-p99-limit-us 100000` applies this rule and replaces `--max-lag-s`. Giving both is an error. The kit passes it when `SEARCH_P99_LIMIT_US` is set.
 
-## Precision and rescoring
+## Settings and search effort
 
-Every adapter receives FP32 inputs. Disable rescoring with higher-precision vectors. Count any originals retained for updates, rebuilding, or persistence.
+[`kit/settings.tsv`](https://github.com/humemai/streaming-vector-bench/blob/main/kit/settings.tsv) holds one line per library, with the source of its link count above it. All of them follow the same rules.
 
-1. For each library, dataset, and size, build a fresh index on the initial growth rows for each supported width in ascending order (8, 16, 32 bits per dimension). Keep the first width reaching 0.97 recall@10 on 1,000 tuning queries over the fixed search effort grid. If none qualifies, report the combination as unresolved without scores.
-2. Keep that width for both workloads and all repeats. Tune effort again after each build on its own initial rows, then freeze it for the stream. Neither latency nor held-out recall selects the width.
-3. Save input fingerprints, settings, hashes of the driver and adapter, and each tuning sweep. Check effective storage after load and at the end. Missing storage evidence blocks reporting a successful run. Verify the launch before counting a failure without a result.
+- 32-bit float vectors and index. No compressed codes and no rescoring.
+- At most 32 links per vector on the bottom layer of a graph. Libraries that double M there get M 16.
+- Build effort 100 (`ef_construction` or the library's name for it).
+- ScaNN has no graph. It gets a fixed tree of about the square root of the initial rows (316 at 100K, 1,000 at 1M) with float32 leaves.
+- The reference is an exhaustive scan of float32 vectors.
+- Delete and cleanup behaviour is each library's own setting.
 
-The [precision amendment](https://github.com/humemai/streaming-vector-bench/issues/920) followed the discovery that DiskANN3 on SIFT rescored in FP16 and ScaNN reordered in BF16 on both datasets. Use only a matching first valid growth run's tuning sweep or a separate calibration for selection. Keep compatible attempts, including failures. Archive incompatible attempts and rerun changed settings. Record which attempts carried over.
+Qdrant Edge is told to build with HNSW, because its default builds large segments with PiPNN, which does not use `ef_construct`.
 
-`kit/direct.py` skips signed 8-bit USearch for squared L2. JVector uses full vectors. ScaNN disables autopilot and reordering. Its 8-bit and FP32 modes use one partition per 200 initial rows. Report BF16 as an exhaustive scan because the adapter cannot persist partitioned BF16 leaves. The FAISS scan reference uses 8-bit codes.
+Not every library can follow these exactly. NGT's graph has no maximum degree and no build beam: `edges` 16 gives a mean degree of about 32, and `epsilon_build` stays at 0.1. Lance may add one link beyond 32 to reach an otherwise unreachable row. DiskANN3 and SVS prune a full row of 32 links down to 28. RaBitQ-Library stores only compressed codes and is left out.
+
+1. After each build on the initial rows, the driver tries the effort grid on 1,000 tuning queries and bisects to the lowest effort that reaches recall@10 of 0.955. The effort then stays fixed for the stream. Neither latency nor held-out recall selects it.
+2. If no effort reaches 0.955, the driver takes the lowest effort within 0.002 of the best recall, and at least 0.95 when the best is. The report keeps such a case and shows its tuning recall.
+3. Save input fingerprints, settings, hashes of the driver and adapter, and each tuning sweep. `kit/paired.py` refuses a counted run whose stored form or reported build values differ from its settings, or whose sweep does not replay.
 
 ## Process limits
 
@@ -134,7 +143,7 @@ export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 
 ### Prepare a kit
 
-Use a fresh kit for each dataset, size, and adapter revision. Group libraries by the commit in `results/*/LINE`, except for ScaNN, which needs the direct adapter from this checkout. The kit builds from that revision and runs the scoring binary pinned above.
+Use a fresh kit for each dataset, size, and adapter revision. The kit builds the adapters from that revision and runs the scoring binary pinned above.
 
 Set `KIT_DATA` to the vector directory, `KIT_WORK` to a fresh directory on disk per kit, and `KIT_JDK` and `BK_JDK` to JDK 25. In every terminal, export these paths, `KIT_METRIC`, the [JVM options](#process-limits), and the absolute `PAIRED_DRIVER` path. Run the environment block below, including `KIT_MATCHED=1`. Start without `KIT_SRC`, `KIT_SETTINGS`, `KIT_ANY_*`, or stream length overrides.
 
@@ -164,30 +173,19 @@ prepare_kit() (
 )
 ```
 
-### Calibrate and select settings
-
-For example, list the SIFT 1M candidates for DiskANN3. Each row starts with the width, then the four settings fields. For a trial kit take one row without the width and prepend the header `# direct l2 1m`. Use `cos` for Cohere. For each kit run `OUT=build`, `OUT=data`, `OUT=truth-1m`, and `OUT=smoke` with `bash <kit>/run_ab.sh`. Substitute `truth-100k` at 100K. Run `uv run --no-project python adapters/scann/smoke_direct.py` from the built ScaNN source tree to check mutation and reload.
+For example, prepare the SIFT 1M kit from your checkout:
 
 ```bash
-uv run --no-project python kit/direct.py candidates --dataset sift --size 1m --library diskann3
+prepare_kit paired/sift/1m/kit HEAD kit/settings.tsv
 ```
 
-For each missing width in ascending order through the first hit, use `tuner/target/release/streaming-bench run --calibrate-only 1` with the growth run's adapter, parameters, effort grid, inputs, and exact truth. Save one JSON record per tested width through the first hit in `evidence/<dataset>/<size>/<library>/<bits>.jsonl`. Calibration and smoke runs never count as scored attempts.
+### Check recall without scoring
 
-After collecting all libraries' [precision evidence](#precision-and-rescoring), audit the selection and generate the settings. Keep the header when splitting the TSV. This example prepares the group built from `52bb8df2`. Skip groups with no selected libraries. For ScaNN select its row separately and pass `HEAD` as the revision.
-
-```bash
-uv run --no-project python kit/direct.py audit --dataset sift --size 1m --evidence evidence
-uv run --no-project python kit/direct.py settings --dataset sift --size 1m --evidence evidence > sift-1m.tsv
-awk -v rev="$(git rev-parse 52bb8df2)" '
-  FILENAME != "sift-1m.tsv" { if (index($0, " commit " rev " ")) keep[$1] = 1; next }
-  FNR == 1 || $1 in keep' results/*/LINE sift-1m.tsv > group.tsv
-prepare_kit paired/sift/1m/52bb8df2/kit 52bb8df2 group.tsv
-```
+First run `OUT=build`, `OUT=data`, `OUT=truth-1m`, and `OUT=smoke` with `bash <kit>/run_ab.sh` (use `truth-100k` at 100K). Then run `tuner/target/release/streaming-bench run` with the arguments of a growth run (adapter, parameters, effort grid, data, and truth files), plus `--calibrate-only 1 --target 0.955`. It stops after the effort sweep, with the build's recall and the effort it would use. These runs and smoke runs never count as scored attempts.
 
 ### Run and report
 
-Repeat the build, data, truth, and smoke steps with the selected settings. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
+Run the build, data, truth, and smoke steps above if this kit has not had them. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
 
 ```bash
 measure() {
@@ -219,8 +217,8 @@ measure() {
 Pass all compatible result directories for one dataset and size to `next`. SIFT uses `results-l2` and Cohere uses `results`. The labels are alternatives. Check active jobs before calling `measure <kit> <label>` and check again after each attempt. The kit maps `write` to growth and `aging` to the sliding window.
 
 ```bash
-uv run --no-project python kit/direct.py next --dataset sift --size 1m --evidence evidence paired/sift/1m/*/kit/results-l2
-uv run --no-project python kit/direct.py report --dataset sift --size 1m --evidence evidence paired/sift/1m/*/kit/results-l2
+uv run --no-project python kit/paired.py next --dataset sift --size 1m paired/sift/1m/*/results-l2
+uv run --no-project python kit/paired.py report --dataset sift --size 1m paired/sift/1m/*/results-l2
 ```
 
 Check `RAN`, logs, resource counters, and overlap after each attempt. Archive invalid attempts with the reason before replacement. Include an archive in reporter inputs only if every attempt in it failed the final heat check. Keep other machine exclusions separate, even if they have a `RAN` marker. Never retry a counted failure.
