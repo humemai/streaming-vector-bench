@@ -54,13 +54,7 @@ esac
 declare -A ADAPTER=() PARAMS=() THREADS_OF=() SO_OF=() GRID_OF=() HEAP_OF=()
 NAME='[a-z0-9]+(-[a-z0-9]+)*'
 LIBS=()
-direct_size=
 while IFS=$'\t' read -r lib adapter params flags || [ -n "$lib" ]; do
-    if [[ "$lib" == "# direct "* ]]; then
-        [[ -z "$direct_size" && "$lib" =~ ^"# direct $METRIC "(100k|1m)$ && "${KIT_MATCHED:-0}" == 1 ]] || refuse "direct settings require the matching dataset and KIT_MATCHED=1" 2
-        direct_size="${BASH_REMATCH[1]}"
-        continue
-    fi
     case "$lib" in '' | '#'*) continue ;; esac
     [[ "$lib" =~ ^$NAME$ && "$adapter" =~ ^$NAME$ && ( "$params" == TODO || "$params" == \{*\} ) ]] || refuse "settings: bad line of '$lib' (library, adapter, JSON; one tab between)" 2
     [ -z "${ADAPTER[$lib]:-}" ] || refuse "settings: $lib is there twice" 2
@@ -80,14 +74,13 @@ so_of() { # adapter folder
 }
 
 SIZE=100k # until a size is chosen (the smoke)
-params_of() { # library : with its Java heap of the size filled in
+params_of() { # library rows : with its Java heap of the size filled in, and SQRT_N from the rows of the run
     local h="${HEAP_OF[$1]:-}"
     if [ "$SIZE" = 1m ]; then h="${h##*:}"; else h="${h%%:*}"; fi
-    local n="N_$SIZE" p="${PARAMS[$1]//HEAP_MB/$h}"
-    echo "${p//SQRT_N/$(awk -v n="${!n}" 'BEGIN{printf "%.0f", sqrt(n)}')}"
+    local p="${PARAMS[$1]//HEAP_MB/$h}"
+    echo "${p//SQRT_N/$(awk -v n="$2" 'BEGIN{printf "%.0f", sqrt(n)}')}"
 }
 size_vars() { # size
-    [[ -z "$direct_size" || "$direct_size" == "$1" ]] || refuse "direct settings are for $direct_size" 2
     [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
     local v
     SIZE="$1"
@@ -115,7 +108,7 @@ run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
     w="$WORK/run$suffix/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "${DRIVER_MIX[$mix]}" \
-        --metric "$METRIC" --rate "$rate" --target "$TARGET" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
+        --metric "$METRIC" --rate "$rate" --target "$TARGET" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l" "$n")" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
 }
@@ -355,16 +348,11 @@ case "$OUT" in
     order)
         small="100k-write:$MEM_100k_write:$CORE_write,100k-aging:$MEM_100k_aging:$CORE_aging"
         large="1m-write:$MEM_1m_write:$CORE_write,1m-aging:$MEM_1m_aging:$CORE_aging"
-        case "$direct_size" in
-            100k) claims="$small" ;;
-            1m) claims="$large" ;;
-            *) claims="$small,$large" ;;
-        esac
         uv run --no-project python -I -B "$HERE/order.py" --heavy "$HEAVY_1m" --cpu "$CLAIM_CPU" \
-            --claims "$claims" \
+            --claims "$small,$large" \
             "${LIBS[@]}" | tee "$R/order.txt" ;;
     summary)
-        [[ -z "$direct_size" ]] || refuse "use kit/direct.py report with the precision evidence for $direct_size" 2
+        [ "${KIT_MATCHED:-0}" != 1 ] || refuse "use paired.py report for the paired series" 2
         uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
         cat "$R/tables.md" ;;
     *)
@@ -380,7 +368,7 @@ case "$OUT" in
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
-        line="$l $(params_of "$l") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        line="$l $(params_of "$l" "$N") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

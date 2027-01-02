@@ -186,6 +186,9 @@ def check_storage(lib, params, stats, metric, dim):
         index = "ivfflat" if name == "faiss-flat" else "hnswflat"
         match(params, index=index, rerank_k=0)
         match(stats, index=index, rerank_k=0, code_bytes_per_row=dim * 4)
+        if name == "faiss-flat":  # with more lists a search would not be exhaustive
+            match(params, nlist=1)
+            match(stats, nlist=1)
         require(number(stats["bytes_rerank_store"], "bytes_rerank_store") == 0, "unexpected rerank storage")
     elif name == "diskann3":
         match(params, repr="full", bits=32)
@@ -477,6 +480,7 @@ def figures(row, share):
         summary.peak(*summary.PHASES)(row),
         summary.at_end(row),
         share * 100,
+        number(row["effort_tune_recall"], "tuning recall"),
     )
 
 
@@ -636,6 +640,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
     print("Write-heavy (growth) and sliding window (window) each target 20% searches and 20% updates.\n")
     print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
+    print(f"A tuning recall below {TARGET} marks a build that missed the target at every search effort.\n")
     headings = [
         "Library",
         "Size",
@@ -649,6 +654,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
         "Peak (MiB)",
         "End (MiB)",
         "Heat (%)",
+        "Tuning recall@10",
     ]
     tables = {False: [], True: []}
     status = []
@@ -666,7 +672,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
                 continue
             for mix, group in zip(summary.NAMES, groups):
                 values = zip(*(runs[label].values for label in group))
-                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 2))]
+                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 2, 4))]
                 tables["reference" in spec.flags].append([lib, size, summary.NAMES[mix], *cells])
     for reference, title in ((False, "Libraries"), (True, "Scan reference")):
         print(f"## {title}\n")

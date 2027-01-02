@@ -65,7 +65,7 @@ For N planned searches, subtract the zero-based rank `round(0.99 × (N − 1))` 
 Not every library can follow these exactly. NGT's graph has no maximum degree and no build beam: `edges` 16 gives a mean degree of about 32, and `epsilon_build` stays at 0.1. Lance may add one link beyond 32 to reach an otherwise unreachable row. DiskANN3 and SVS prune a full row of 32 links down to 28. RaBitQ-Library stores only compressed codes and is left out.
 
 1. After each build on the initial rows, the driver tries the effort grid on 1,000 tuning queries and bisects to the lowest effort that reaches recall@10 of 0.955. The effort then stays fixed for the stream. Neither latency nor held-out recall selects it.
-2. If no effort reaches 0.955, the driver takes the lowest effort within 0.002 of the best recall, and at least 0.95 when the best is. The report keeps such a case, with its recall.
+2. If no effort reaches 0.955, the driver takes the lowest effort within 0.002 of the best recall, and at least 0.95 when the best is. The report keeps such a case and shows its tuning recall.
 3. Save input fingerprints, settings, hashes of the driver and adapter, and each tuning sweep. `kit/paired.py` refuses a counted run whose stored form or reported build values differ from its settings, or whose sweep does not replay.
 
 ## Process limits
