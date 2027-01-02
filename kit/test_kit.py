@@ -290,6 +290,8 @@ def check_metric(tmp_path, monkeypatch):
     driver.parent.mkdir(parents=True)
     driver.write_text("""#!/usr/bin/env bash
 set -eu
+all="$*"
+case "$all" in "run --static-only 2") [ -n "${FAKE_OLD:-}" ] || echo "FAILED: --static-only expects 0 or 1"; exit 2 ;; esac
 action=$1
 shift
 mix=aging
@@ -306,13 +308,16 @@ while (($#)); do
     shift
 done
 echo "$action $mix $ops $settle" >> "$KIT_WORK/calls"
+echo "$all" >> "$KIT_WORK/args"
 case "$action" in
     gen) echo "$metric" >> "$KIT_WORK/gen"; echo '{"rows":1}' > "$out"; echo tune > "$out.tune" ;;
     aging-pool) printf '\\001\\000\\000\\000\\001\\000\\000\\000\\000\\000\\000\\000' > "$out" ;;
     run)
         echo "$metric" >> "$KIT_WORK/run.log"
         mix="${FAKE_MIX:-$mix}"
-        echo "{\\"mix\\":\\"$mix\\",\\"ops\\":$ops,\\"truth\\":{\\"mix\\":\\"$mix\\",\\"ops\\":$ops}}" >> "$out" ;;
+        kind=core
+        case "$all" in *"--static-only 1"*) kind=static ;; esac
+        echo "{\\"kind\\":\\"$kind\\",\\"result_version\\":4,\\"mix\\":\\"$mix\\",\\"ops\\":$ops,\\"truth\\":{\\"mix\\":\\"$mix\\",\\"ops\\":$ops}}" >> "$out" ;;
 esac
 """)
     driver.chmod(0o755)
@@ -338,21 +343,14 @@ esac
             monkeypatch.setenv("OUT", label)
             subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
             assert (kit / f"results{suffix}" / label).is_dir()
-        assert len(list((work / f"truth-test{suffix}").glob("*.bin"))) == 3
+        assert len(list((work / f"truth-test{suffix}").glob("*.bin"))) == 9  # repeats 1 to 3, each its own
         assert (work / f"run{suffix}").is_dir()
-    assert (work / "gen").read_text().splitlines() == ["cos"] * 4 + ["l2"] * 4
+    assert (work / "gen").read_text().splitlines() == ["cos"] * 8 + ["l2"] * 8
     assert (work / "run.log").read_text().splitlines() == ["cos"] * 2 + ["l2"] * 2
     calls = work / "calls"
-    assert [line.split()[1] for line in calls.read_text().splitlines()] == [
-        "write",
-        "aging",
-        "aging",
-        "write",
-        "aging",
-        "aging",
-        "write",
-        "aging",
-    ] * 2
+    truth_calls = ["write", "aging", "aging"] * 3
+    smoke_calls = ["write", "aging", "aging", "write", "aging"]
+    assert [line.split()[1] for line in calls.read_text().splitlines()] == (truth_calls + smoke_calls) * 2
     calls.write_text("")
     monkeypatch.setenv("KIT_MATCHED", "1")
     for label in ("truth-100k", "smoke", "fake-100k-write-r1"):
@@ -365,19 +363,23 @@ esac
     shutil.copy(HERE / "sums.sh", kit)
     subprocess.run(["bash", "sums.sh"], cwd=kit, check=True)
     monkeypatch.setenv("KIT_NEW_START", "0")
+    # a timed run samples the rows it will read: a pool of one row, and queries that hold both ranges
+    monkeypatch.setenv("KIT_NEW_ROWS", "1")
     (tmp_path / "pool").write_bytes(struct.pack("<IIf", 1, 1, 0))
+    (tmp_path / "queries").write_bytes(struct.pack("<II", 4000, 1) + bytes(16000))
     for flag in ("MEM", "CPUS", "HEAT"):
         monkeypatch.setenv(f"KIT_ANY_{flag}", "1")
     for label in ("truth-100k", "truth-1m", "smoke", "fake-100k-write-r1", "fake-100k-aging-r1"):
         monkeypatch.setenv("OUT", label)
         subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
+    expected = []
+    for size in ("100k", "1m"):
+        for rep in (1, 2, 3):
+            write = paired.STREAMS[size, "write"][rep - 1][0]
+            ops, settle = paired.STREAMS[size, "aging"][rep - 1][0], paired.SETTLE[size][rep - 1]
+            expected += [f"gen growth {write} -", f"aging-pool window {ops} {settle}", f"gen window {ops} {settle}"]
     assert calls.read_text().splitlines() == [
-        "gen growth 100110 -",
-        "aging-pool window 332910 23078",
-        "gen window 332910 23078",
-        "gen growth 999380 -",
-        "aging-pool window 3333280 233934",
-        "gen window 3333280 233934",
+        *expected,
         "gen growth 9900 -",
         "aging-pool window 33230 2385",
         "gen window 33230 2385",
@@ -386,11 +388,28 @@ esac
         "run growth 100110 -",
         "run window 332910 -",
     ]
+    calls.write_text("")
+    # a growth static run keeps both its own option and the offset of the new rows
+    monkeypatch.setenv("OUT", "fake-100k-write-s2")
+    subprocess.run(["bash", "run_ab.sh"], cwd=kit, check=True)
+    assert calls.read_text().splitlines() == [f"run growth {paired.STREAMS['100k', 'write'][1][0]} -"]
+    line = (kit / "results-l2/fake-100k-write-s2/LINE").read_text()
+    assert f" seed {paired.SEEDS[2]} " in line and line.endswith(" metric l2 static\n")
+    sent = (work / "args").read_text().splitlines()[-1]
+    assert "--static-only 1" in sent and "--first-row 0" in sent and "--rep 2" in sent
+    # a driver that does not know --static-only would run the stream: refused before it starts
+    calls.write_text("")
+    monkeypatch.setenv("FAKE_OLD", "1")
+    monkeypatch.setenv("OUT", "fake-100k-write-s3")
+    assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 4
+    assert not (kit / "results-l2/fake-100k-write-s3/RAN").exists()
+    assert not calls.read_text()
+    monkeypatch.delenv("FAKE_OLD")
     for mix, name in paired.MIX.items():
         folder = kit / "results-l2" / f"fake-100k-{mix}-r1"
         assert (folder / "LINE").read_text().endswith(f" mix {name} metric l2\n")
     digest = hashlib.sha256(driver.read_bytes()).hexdigest()
-    assert len(list((work / f"truth-test-l2-matched-{digest}").glob("*.bin"))) == 6
+    assert len(list((work / f"truth-test-l2-matched-{digest}").glob("*.bin"))) == 18
     monkeypatch.setenv("FAKE_MIX", "aging")
     monkeypatch.setenv("OUT", "fake-100k-aging-r2")
     assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 4
@@ -401,6 +420,34 @@ esac
     assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
     monkeypatch.setenv("KIT_METRIC", "invalid")
     assert subprocess.run(["bash", "run_ab.sh"], cwd=kit).returncode == 2
+
+
+@pytest.mark.parametrize(
+    ("lines", "same"),
+    [
+        (("a n 1 ops default seed 3 x", "a n 1 ops default seed 4 x"), True),
+        (("a ops 10 seed 3 x mix growth", "a ops 11 seed 4 x mix growth"), False),
+        (("a ops 10 seed 3 x", "a ops 11 seed 4 x"), False),
+        (("a ops default seed 3 x", "a ops default seed 4 y"), False),
+    ],
+)
+def test_the_seed_of_a_repeat_does_not_make_runs_incomparable(lines, same):
+    assert (summary.without_repeat(lines[0]) == summary.without_repeat(lines[1])) is same
+
+
+def test_repeats_that_mix_one_seed_with_a_seed_each_are_not_comparable():
+    lines = [f"a ops default seed {seed} x" for seed in (3, 3, 5)]
+    assert len(summary.one_schedule(lines)) > 1
+    assert len(summary.one_schedule([lines[0]] * 3)) == 1
+    assert len(summary.one_schedule([f"a ops default seed {seed} x" for seed in (3, 4, 5)])) == 1
+
+
+def test_summary_reads_the_metric_of_a_static_run_that_only_left_its_line(tmp_path):
+    for label, line in (("a-1m-write-s1", "a metric l2 static\n"), ("a-1m-write-r1", "a metric l2\n")):
+        (tmp_path / label).mkdir()
+        (tmp_path / label / "LINE").write_text(line)
+        (tmp_path / label / "RAN").write_text("program failed\n")
+    assert set(summary.counted([tmp_path])) == {"a-1m-write-s1", "a-1m-write-r1"}
 
 
 def test_summary_rejects_mixed_metrics_even_if_one_run_crashed(tmp_path):
@@ -417,6 +464,9 @@ def test_heat_up_to_five_percent_counts_and_is_shown_above_one(tmp_path):
     for throttled_ms, code in ((4000, 0), (6000, 1)):
         (tmp_path / "heat.tsv").write_text(f"0\t0\n100\t{throttled_ms}\n")
         assert heat.main([str(tmp_path / "heat.tsv"), str(result)]) == code
+    first = {"idle_s": 2.0, "idle_throttled_ms": 101}  # over 5% of the static test, whatever the samples say
+    result.write_text(json.dumps({"kind": "static", "checkpoints": [first]}) + "\n")
+    assert heat.main([str(tmp_path / "heat.tsv"), str(result)]) == 1
     run(tmp_path, "a-100k-write-r1", row())
     (tmp_path / "a-100k-write-r1" / "env.txt").write_text(
         "package throttled in the measured time: 2.0 s of 80.0 s (2.50%)\n"
@@ -562,13 +612,15 @@ def study(tmp_path):
     return paired.settings(settings)
 
 
-def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", heat_ms=0, **changes):
-    """Write a small fixture in the timed kit's format, with one full record or an empty failed run."""
-    name = f"{lib.name}-100k-{mix}-r{rep}"
+def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", heat_ms=0, static=False, **changes):
+    """Write a small fixture in the timed kit's format, with one full record, a static-only one, or an empty failed run."""
+    name = f"{lib.name}-100k-{mix}-{'s' if static else 'r'}{rep}"
+    seeded = min(rep, 3)  # repeats 4 and up are not part of the study
     folder = root / name
     folder.mkdir()
     metric, dim = paired.DATASETS[dataset]
-    ops, rows, searches = paired.STREAMS["100k", mix]
+    ops, rows, searches = paired.STREAMS["100k", mix][seeded - 1]
+    settle = paired.SETTLE["100k"][seeded - 1]
     done = changes.get("ops_done", ops)
     burst = 10_000 if mix == "aging" and done > ops // 2 else 0
     n = min(searches, done // 5) if done < ops else searches
@@ -582,14 +634,15 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     }
     search.update(changes.pop("search", {}))
     count = 11 if mix == "write" else 13
-    adds, updates, deletes = paired.WRITES["100k", mix]
+    adds, updates, deletes = paired.WRITES["100k", mix][seeded - 1]
     if done < ops:
         updates = deletes = done // 5
         adds = done - updates - deletes - search["n"]
-    line = lib.line("100k", mix, metric, "local")
+    line = lib.line("100k", mix, metric, "local", seeded, static)
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
     env += "core assignments: write=p aging=p\n"
     env += "cpu.max 200000 100000, memory.max 8589934592\nrows in memory at the end: yes (fixture)\n"
+    env += "source vectors: " + "c" * 64 + "\n"
     (folder / "LINE").write_text(line + "\n")
     (folder / "RAN").write_text(marker + "\n")
     if marker in ("program failed", "killed by the memory limit"):
@@ -597,22 +650,24 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
         return folder
     positions = [i * ops // 10 for i in range(11)]
     if mix == "aging":
-        positions += [ops // 2 + 10_000, ops // 2 + 10_000 + 23_078]
+        positions += [ops // 2 + 10_000, ops // 2 + 10_000 + settle]
     checks = [
         {"ckpt": i, "op": op, "recall": 0.9 if i else 0.99, "idle_p99_us": rep * 1000}
         for i, op in enumerate(sorted(positions))
     ]
-    checks[0]["idle_timed_queries"] = 1000
+    checks[0] |= {"idle_timed_queries": 3000, "idle_p50_us": rep * 500, "idle_over_2ms_with_major_fault": 0}
+    # a static-only run's heat is that of its static test, here over the same 100 s as the stream's of a full run
+    checks[0] |= {"idle_s": 100.0, "idle_throttled_ms": heat_ms if static else 0, "idle_memory_max_events": 0}
     truth = {
-        "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": 3, "mix": paired.MIX[mix], "n": 100000, "ops": ops,
+        "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": paired.SEEDS[seeded], "mix": paired.MIX[mix], "n": 100000, "ops": ops,
         "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
         "scored_queries": 1000, "first_tune_query": 500, "tune_queries": 1000,
-        "settle_ops": None if mix == "write" else 23078, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
+        "settle_ops": None if mix == "write" else settle, "checkpoints": count, "pool": "a" * 16, "queries": "b" * 16,
     }  # fmt: skip
     record = row(
-        arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=paired.MIX[mix],
+        arm=name, kind="core", rep=rep, result_version=4, metric=metric, n=100000, ops=ops, ops_done=ops, mix=paired.MIX[mix],
         cpus_allowed="0-7", cpus_requested="0-7",
-        seed=3, rate=500.0, threads=2, target=0.955, tune_queries=1000, tune_truth_from_file=True, effort_tune_recall=0.955,
+        seed=paired.SEEDS[seeded], rate=500.0, threads=2, target=0.955, tune_queries=1000, tune_truth_from_file=True, effort_tune_recall=0.955,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",
@@ -626,12 +681,26 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     )  # fmt: skip
     if mix == "aging":
         record["aging"] = {"burst": {"deletes": burst}}
+    record["mem"]["library_start_trimmed"] = {"total_kib": 20 * 1024}
     record["mem"]["library_end_trimmed"] = {"total_kib": 50 * 1024}
+    if static:
+        dropped = ("ops_done", "search", "add", "update", "delete", "aging", "recall_min", "stream_start_unix_s", "live_end",
+                   "search_p99_limit_us", "planned_searches", "p99_stopped", "max_lag_s", "aborted_at_op", "adapter_stats_end")  # fmt: skip
+        record = {k: v for k, v in record.items() if k not in dropped}
+        record |= {"kind": "static", "checkpoints": checks[:1]}
     (folder / "result.jsonl").write_text(json.dumps(record | changes) + "\n")
     (folder / "heat.tsv").write_text(f"100\t0\n200\t{heat_ms}\n")
     env += f"package throttled in the measured time: {heat_ms / 1000:.1f} s of 100.0 s ({heat_ms / 1000:.2f}%)\n"
     (folder / "env.txt").write_text(env)
     return folder
+
+
+def test_paired_rejects_a_run_over_other_source_vectors(tmp_path, study):
+    paired_run(tmp_path, study["a"], "write", 1)
+    env = paired_run(tmp_path, study["a"], "write", 2) / "env.txt"
+    env.write_text(env.read_text().replace("c" * 64, "d" * 64))
+    with pytest.raises(ValueError, match="different source vectors"):
+        paired.collect([tmp_path], study, "cohere")
 
 
 @pytest.mark.parametrize("field", ["core", "assignments", "env", "cpus_allowed", "cpus_requested"])
@@ -699,11 +768,13 @@ def test_paired_needs_six_completions_and_keeps_scan_separate(tmp_path, study, c
     assert all("-1m-" in label for label in paired.schedule(study, runs))
     paired.report(study, runs, excluded, "cohere")
     libraries, scan = plain(capsys.readouterr().out).split("## Scan reference")
+    scan, static = scan.split("## Static test")
+    assert "| a | 100k | write-heavy | 3 |" in static and "| scan | 100k | write-heavy | 3 |" in static
     assert "| a | 100k | write-heavy |" in libraries and "| scan |" not in libraries
     assert "| scan | 100k | sliding window |" in scan and "| a |" not in scan
     assert "2.000 (1.000 to 3.000) | 4.000 (2.000 to 6.000) | 8.000 (4.000 to 12.000)" in libraries
     assert "0.9900 (0.9900 to 0.9900) | 0.9082" in libraries
-    assert "101.0 (101.0 to 101.0) | 51.0 (51.0 to 51.0)" in libraries
+    assert "21.0 (21.0 to 21.0) | 101.0 (101.0 to 101.0) | 51.0 (51.0 to 51.0)" in libraries
 
 
 @pytest.mark.parametrize(
@@ -726,13 +797,197 @@ def test_paired_failure_stops_both_workloads_for_one_size(tmp_path, study, capsy
     paired_run(tmp_path, study["a"], "aging", 1, marker=marker, **changes)
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     labels = list(paired.schedule(study, runs))
-    assert not any(x.startswith("a-100k-") for x in labels)
+    assert not any(x.startswith("a-100k-") and "-r" in x for x in labels)
     assert "a-1m-write-r1" in labels and "scan-100k-aging-r1" in labels
     paired.report(study, runs, excluded, "cohere")
     text = capsys.readouterr().out
     assert f"Failed: a-100k-aging-r1 ({reason})" in text
     assert "Skipped: a-100k-aging-r2, a-100k-aging-r3" in text
     assert "Initial p99" not in text
+    # no further timed run of the size, but static-only runs for the readings that are missing: a failed run with a result has its own
+    crashed = marker in ("program failed", "killed by the memory limit")
+    assert [x for x in labels if x.startswith("a-100k-")] == [f"a-100k-aging-s{1 if crashed else 2}"]
+
+
+def test_the_kit_and_the_report_hold_the_same_length_for_every_seed(monkeypatch):
+    monkeypatch.setenv("KIT_MATCHED", "1")
+    for size in ("100k", "1m"):
+        script = f'source config.env && echo "$SEEDS|$WRITE_OPS_{size}|$AGING_OPS_{size}|$SETTLE_{size}"'
+        seeds, write, aging, settle = (
+            [int(x) for x in part.split()]
+            for part in subprocess.check_output(["bash", "-c", script], cwd=HERE, text=True).split("|")
+        )
+        assert seeds[:3] == [paired.SEEDS[rep] for rep in paired.REPS]
+        assert write == [x[0] for x in paired.STREAMS[size, "write"]]
+        assert aging == [x[0] for x in paired.STREAMS[size, "aging"]]
+        assert settle == list(paired.SETTLE[size])
+
+
+def test_a_failed_library_gets_three_static_readings_from_static_only_runs(tmp_path, study, capsys):
+    paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
+
+    def due():
+        runs, excluded = paired.collect([tmp_path], study, "cohere")
+        assert not excluded
+        return runs, [x for x in paired.schedule(study, runs) if x.startswith("a-100k-")]
+
+    for write, aging in (1, 1), (2, 2), (3, 3):
+        assert due()[1] == [f"a-100k-write-s{write}", f"a-100k-aging-s{aging}"]
+        paired_run(tmp_path, study["a"], "write", write, static=True)
+        paired_run(tmp_path, study["a"], "aging", aging, static=True)
+    runs, labels = due()
+    assert not labels
+    paired.report(study, runs, [], "cohere")
+    text = plain(capsys.readouterr().out)
+    static = text.split("## Static test")[1].split("## Incomplete pairs")[0]
+    assert "| a | 100k | write-heavy | 3 | 1.000 (0.500 to 1.500) | 2.000 (1.000 to 3.000) | 0.9900" in static
+    assert "| a | 100k | sliding window | 3 |" in static and "21.0 (21.0 to 21.0)" in static
+
+
+def test_a_static_only_run_that_failed_is_not_followed_by_another(tmp_path, study, capsys):
+    paired_run(tmp_path, study["a"], "write", 1, marker="program failed")
+    paired_run(tmp_path, study["a"], "write", 1, static=True, marker="killed by the memory limit")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    paired.report(study, runs, excluded, "cohere")
+    assert "Static test failed: a-100k-write-s1 (killed by the memory limit)" in capsys.readouterr().out
+    runs, _ = paired.collect([tmp_path], study, "cohere")
+    assert [x for x in paired.schedule(study, runs) if x.startswith("a-100k-")] == ["a-100k-aging-s1"]
+
+
+def test_a_static_only_run_that_read_from_the_disk_is_not_counted(tmp_path, study):
+    folder = paired_run(tmp_path, study["a"], "write", 1, static=True)
+    assert summary.read_from_disk(folder) == 0
+    record = json.loads((folder / "result.jsonl").read_text())
+    record["checkpoints"][0]["idle_over_2ms_with_major_fault"] = 4  # of 3,000
+    (folder / "result.jsonl").write_text(json.dumps(record) + "\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [("a-100k-write-s1", "disk waits")]
+    # the limit reached while loading excuses the run as a whole, not a reading whose own test stayed below it: the run is offered again
+    with (folder / "env.txt").open("a") as out:
+        out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [("a-100k-write-s1", "static reading rejected")]
+
+
+def test_the_static_reading_of_a_full_run_is_held_to_the_same_rules(tmp_path, study, capsys):
+    folder = paired_run(tmp_path, study["a"], "write", 1)
+    record = json.loads((folder / "result.jsonl").read_text())
+    first = record["checkpoints"][0]
+    clean = paired.static_reading(record, False)
+    assert clean
+    first["idle_over_2ms_with_major_fault"] = 4  # of 3,000: the stream counts, this reading does not
+    assert paired.static_reading(record, False) == ()
+    first["idle_memory_max_events"] = 2  # the static test itself was at the limit: the disk reads are its own
+    assert paired.static_reading(record, False) == clean
+    first["idle_memory_max_events"] = 0
+    (folder / "result.jsonl").write_text(json.dumps(record) + "\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert "a-100k-write-r1" in runs and not excluded and not runs["a-100k-write-r1"].static
+    # once the three timed runs are there, the missing reading comes from a static-only run, and both tables use it
+    for rep in (2, 3):
+        paired_run(tmp_path, study["a"], "write", rep)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert "a-100k-write-s1" in list(paired.schedule(study, runs))
+    paired_run(tmp_path, study["a"], "write", 1, static=True)
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert "a-100k-write-s1" not in list(paired.schedule(study, runs))
+    assert [reading[1] for reading in paired.static_readings(runs, "a", "100k", "write")] == [1.0, 2.0, 3.0]
+    # a table that has all its timed runs but not all three static readings says how many its p99 holds
+    for rep in (1, 2, 3):
+        paired_run(tmp_path, study["a"], "aging", rep)
+    (tmp_path / "a-100k-write-s1" / "RAN").unlink()
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    capsys.readouterr()
+    paired.report(study, runs, excluded, "cohere")
+    assert "2 of 3 readings" in plain(capsys.readouterr().out)
+    (tmp_path / "a-100k-write-s1" / "RAN").write_text("result\n")
+    first["idle_over_2ms_with_major_fault"] = 0
+    first["idle_throttled_ms"] = 5001  # of 100 s: over the heat rule, and again only this reading
+    assert paired.static_reading(record, False) == ()
+    first |= {"idle_s": 4.1, "idle_throttled_ms": 205}  # exactly 5%: counted, as the launcher counts it
+    assert paired.static_reading(record, False) == clean
+    assert not any(heat.too_hot(a, b) for a, b in ((0.205, 4.1), (0.035, 0.7), (5.0, 100.0)))
+    assert heat.too_hot(0.036, 0.7)
+    # a share on the edge of a rounding step: one function writes the line and reads it back
+    assert heat.message(0.003, 0.8).endswith("(0.37%)")
+    first["idle_throttled_ms"] = None  # the driver could not read the counter
+    assert paired.static_reading(record, False) == ()
+    first["idle_throttled_ms"] = 0
+    first["idle_p50_us"] = first["idle_p99_us"] + 1
+    (folder / "result.jsonl").write_text(json.dumps(record) + "\n")
+    with pytest.raises(ValueError, match="a-100k-write-r1"):
+        paired.collect([tmp_path], study, "cohere")
+
+
+def test_a_failed_java_run_without_statistics_can_still_be_reported():
+    row = {
+        "vectors_borrowed": False,
+        "adapter_stats_load": "not JSON",
+        "mem": {"library_start_trimmed": {"total_kib": 2048}},
+    }
+    row["checkpoints"] = [
+        {
+            "idle_p50_us": 1000,
+            "idle_p99_us": 2000,
+            "recall": 0.9,
+            "idle_timed_queries": 3000,
+            "idle_over_2ms_with_major_fault": 0,
+            "idle_s": 1.0,
+            "idle_throttled_ms": 0,
+            "idle_memory_max_events": None,
+        }
+    ]
+    assert paired.static_reading(row, True) == (1.0, 2.0, 0.9, 2.0)
+    assert paired.static_reading(row | {"vectors_borrowed": True}, True) == ()
+    with pytest.raises(ValueError, match="invalid borrowed bytes"):
+        paired.static_reading(row | {"adapter_stats_load": {"borrowed_bytes": -1}}, True)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "core"},
+        {"seed": 4},
+        {"rep": 2},
+        {"mix": "window"},
+        {"checkpoints": []},
+        {
+            "checkpoints": [
+                {
+                    "ckpt": 0,
+                    "op": 0,
+                    "idle_p50_us": 2,
+                    "idle_p99_us": 1,
+                    "recall": 0.9,
+                    "idle_timed_queries": 3000,
+                    "idle_over_2ms_with_major_fault": 0,
+                }
+            ]
+        },
+        {
+            "checkpoints": [
+                {
+                    "ckpt": 0,
+                    "op": 0,
+                    "idle_p50_us": 1,
+                    "idle_p99_us": 2,
+                    "recall": 0.9,
+                    "idle_timed_queries": 3000,
+                    "idle_over_2ms_with_major_fault": -1,
+                }
+            ]
+        },
+        {
+            "checkpoints": [
+                {"ckpt": 0, "op": 0, "idle_p50_us": 1, "idle_p99_us": 2, "recall": 1.2, "idle_timed_queries": 3000}
+            ]
+        },
+    ],
+)
+def test_paired_rejects_another_static_run(tmp_path, study, change):
+    folder = paired_run(tmp_path, study["a"], "write", 1, static=True, **change)
+    with pytest.raises(ValueError, match=folder.name):
+        paired.collect([tmp_path], study, "cohere")
 
 
 @pytest.mark.parametrize(
@@ -745,7 +1000,7 @@ def test_paired_failure_stops_both_workloads_for_one_size(tmp_path, study, capsy
     ],
 )
 def test_paired_uses_the_full_stream_rank(size, mix, limit):
-    assert paired.slow_limit(paired.STREAMS[size, mix][2]) == limit
+    assert paired.slow_limit(paired.STREAMS[size, mix][0][2]) == limit
 
 
 def test_paired_full_trace_can_miss_the_limit_on_the_last_search(tmp_path, study):
@@ -802,7 +1057,7 @@ def test_paired_stops_both_workloads_only_for_a_counted_p99_failure(tmp_path, st
         assert excluded == [(folder.name, reason)]
         assert due == [folder.name, "a-100k-aging-r1"]
     else:
-        assert not excluded and not due
+        assert not excluded and due == ["a-100k-write-s2", "a-100k-aging-s1"]
         assert runs[folder.name].failure == "search p99 over 100 ms"
 
 
@@ -1029,7 +1284,7 @@ def test_failed_attempt_can_leave_partial_json(tmp_path, study, marker):
     (folder / "result.jsonl").write_bytes(b'{"aborted_at_op":0,')
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert runs[folder.name].failure == marker and not excluded
-    assert all(not label.startswith("a-100k-") for label in paired.schedule(study, runs))
+    assert not any(label.startswith("a-100k-") and "-r" in label for label in paired.schedule(study, runs))
 
 
 def test_trial_label_does_not_block_study(tmp_path, study):
@@ -1112,7 +1367,7 @@ def test_completed_java_run_with_unparseable_diagnostics(tmp_path):
     with (folder / "env.txt").open("a") as out:
         out.write(f"JVM options SHA256 {hashlib.sha256(opts.encode()).hexdigest()}\n")
     runs, excluded = paired.collect([tmp_path], {"lucene": lib}, "cohere")
-    assert not excluded and runs[folder.name].values[6:8] == (100, 50)
+    assert not excluded and runs[folder.name].values[7:9] == (100, 50)
 
 
 def test_paired_rejects_bad_checkpoint_stats_for_borrowed_vectors(tmp_path, study):

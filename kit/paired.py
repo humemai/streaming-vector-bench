@@ -3,6 +3,11 @@
     uv run --no-project python kit/paired.py report --dataset cohere RESULTS...
     uv run --no-project python kit/paired.py next --dataset sift RESULTS...
 
+Repeats 1 to 3 use the seeds of SEEDS, the same for every library. Each seed has its own operation
+sequence, stream lengths, and exact answers. A library that failed gets no further timed runs of that
+size, and `next` then offers static-only runs (labels ending in -s1 to -s3) until both workloads have
+three static readings.
+
 Use one dataset per call. Each run uses 500 mixed operations/s and a two-CPU quota on
 performance cores 0-7. Finish 100K before starting 1M. Across both datasets and workloads,
 use at most four concurrent jobs, subject to RAM and controller limits. Before scoring each
@@ -35,24 +40,36 @@ SETTINGS = Path(__file__).with_name("settings.tsv")
 SEARCH_P99_LIMIT_US = 100_000
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 MIX = {"write": "growth", "aging": "window"}
-# Operations, pool rows (including blended updates), and searches for seed 3.
+REPS = range(1, 4)
+SEEDS = {1: 3, 2: 4, 3: 5}
+# The static test times every query that the stream asks: 5,000 less the scored and the tuning ones.
+STREAM_QUERIES = 3000
+# Operations, pool rows (including blended updates), and searches, for the seed of each repeat.
+# The lengths follow the rules in docs/paired.md, which depend on the operation sequence.
 STREAMS = {
-    ("100k", "write"): (100_110, 160_153, 19_987),
-    ("100k", "aging"): (332_910, 333_127, 66_339),
-    ("1m", "write"): (999_380, 1_600_010, 198_973),
-    ("1m", "aging"): (3_333_280, 3_333_871, 666_343),
+    ("100k", "write"): ((100_110, 160_153, 19_987), (99_770, 159_860, 19_780), (100_450, 160_266, 20_177)),
+    ("100k", "aging"): ((332_910, 333_127, 66_339), (333_590, 334_456, 66_356), (333_180, 332_892, 66_734)),
+    ("1m", "write"): ((999_380, 1_600_010, 198_973), (1_002_200, 1_601_602, 200_434), (1_002_090, 1_602_059, 199_990)),
+    ("1m", "aging"): (
+        (3_333_280, 3_333_871, 666_343),
+        (3_332_600, 3_332_338, 666_428),
+        (3_333_060, 3_331_993, 667_062),
+    ),
 }
 # Adds, updates, and deletes including the burst.
 WRITES = {
-    ("100k", "write"): (40_083, 20_070, 19_970),
-    ("100k", "aging"): (100_005, 66_561, 100_005),
-    ("1m", "write"): (400_402, 199_608, 200_397),
-    ("1m", "aging"): (1_000_001, 666_935, 1_000_001),
+    ("100k", "write"): ((40_083, 20_070, 19_970), (40_023, 19_837, 20_130), (40_206, 20_060, 20_007)),
+    ("100k", "aging"): ((100_005, 66_561, 100_005), (100_004, 67_226, 100_004), (100_000, 66_446, 100_000)),
+    ("1m", "write"): ((400_402, 199_608, 200_397), (401_363, 200_239, 200_164), (401_584, 200_475, 200_041)),
+    ("1m", "aging"): (
+        (1_000_001, 666_935, 1_000_001),
+        (1_000_002, 666_168, 1_000_002),
+        (1_000_001, 665_996, 1_000_001),
+    ),
 }
-SETTLE = {"100k": 23_078, "1m": 233_934}
+SETTLE = {"100k": (23_078, 23_302, 23_440), "1m": (233_934, 232_198, 233_661)}
 MEMORY = {"100k": 8, "1m": 22}
 GRID = "10,16,20,24,32,40,48,64,80,96,120,160,192,240,320,384,480,640,800,1000,1500,2000"
-REPS = range(1, 4)
 FAILURES = ("program failed", "killed by the memory limit", "a deleted row came back")
 
 
@@ -109,17 +126,17 @@ class Library:
         """The params with SQRT_N filled in, as run_ab.sh fills it."""
         return self.params.replace("SQRT_N", str(round(SIZES[size] ** 0.5)))
 
-    def line(self, size, mix, metric, commit):
+    def line(self, size, mix, metric, commit, rep, static=False):
         """Reproduce the exact timed LINE for the matched study."""
         n = SIZES[size]
-        ops = STREAMS[size, mix][0]
+        ops = STREAMS[size, mix][rep - 1][0]
         gigabytes = MEMORY[size]
         suffix = " metric l2" if metric == "l2" else ""
         return (
             f"{self.name} {self.sized(size)} adapter {self.adapter} commit {commit} size {size} n {n} "
-            f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
+            f"ops {ops} settle {SETTLE[size][rep - 1]} rate {RATE} seed {SEEDS[rep]} threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000 target {TARGET} search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
+            f"scored 3000+1000 effort 500+1000 target {TARGET} search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}{' static' if static else ''}"
         )
 
 
@@ -152,11 +169,18 @@ def settings(file):
     return libs
 
 
+def repeat(label):
+    """The repeat of a label, and whether it is a static-only run."""
+    kind, rep = re.search(r"-([rs])([0-9])$", label).groups()
+    return int(rep), kind == "s"
+
+
 def build(folder, lib, size, mix, metric, env):
     line = (folder / "LINE").read_text().rstrip("\n")
     commit = line.split(" commit ", 1)[1].split(" ", 1)[0]
     require(re.fullmatch(r"[0-9a-f]{40}|local", commit), "invalid build commit")
-    require(line == lib.line(size, mix, metric, commit), "LINE does not match the settings or protocol")
+    expected = lib.line(size, mix, metric, commit, *repeat(folder.name))
+    require(line == expected, "LINE does not match the settings or protocol")
     require(f"line {line}" in env.splitlines(), "env.txt and LINE disagree")
     assignments = [s for s in env.splitlines() if s.startswith("core assignments:")]
     require(assignments == ["core assignments: write=p aging=p"], "expected performance cores for both workloads")
@@ -315,7 +339,8 @@ def tuning(row, lib):
 def check(row, lib, failed=False):
     """What every counted run of this series must show beside its line: the storage form and the tuning sweep."""
     size = next(name for name, n in SIZES.items() if n == row["n"])
-    for phase in ("adapter_stats_load", "adapter_stats_end"):
+    phases = ("adapter_stats_load",) if row["kind"] == "static" else ("adapter_stats_load", "adapter_stats_end")
+    for phase in phases:
         stats = row[phase]
         # A failed Java run may have no statistics left to read.
         if (
@@ -331,28 +356,30 @@ def check(row, lib, failed=False):
 def identity(row, label, lib, size, mix, dataset, verified_launch):
     metric, dim = DATASETS[dataset]
     n = SIZES[size]
-    ops, rows, searches = STREAMS[size, mix]
+    rep, static = repeat(label)
+    ops, rows, searches = STREAMS[size, mix][rep - 1]
     match(
         row,
         arm=label,
-        kind="core",
+        rep=rep,
+        kind="static" if static else "core",
         cpus_allowed=CPUS,
         cpus_requested=CPUS,
-        result_version=3,
+        result_version=4,
         metric=metric,
         n=n,
         ops=ops,
         mix=MIX[mix],
-        seed=3,
+        seed=SEEDS[rep],
         rate=float(RATE),
-        search_p99_limit_us=SEARCH_P99_LIMIT_US,
-        planned_searches=searches,
         threads=2,
         target=TARGET,
         tune_queries=1000,
         tune_truth_from_file=True,
     )
-    require(row["max_lag_s"] is None, "unexpected per-operation delay limit")
+    if not static:
+        match(row, search_p99_limit_us=SEARCH_P99_LIMIT_US, planned_searches=searches)
+        require(row["max_lag_s"] is None, "unexpected per-operation delay limit")
     adapter = {"qdrant": "qdrant-edge", "rabitq": "rabitqlib"}.get(lib.adapter, lib.adapter)
     if lib.adapter == "svs" and lib.flags.get("so") == "libbk_svs_plain.so":
         adapter = "svs-plain"
@@ -391,7 +418,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         ]
         require(all(args == expected_flags for args in flags), "unexpected JVM heap or options")
     initial = row["checkpoints"][0]
-    require(initial.get("idle_timed_queries") == 1000, "expected 1,000 initial search timings")
+    require(initial.get("idle_timed_queries") == STREAM_QUERIES, "expected 3,000 initial search timings")
     truth = row["truth"]
     match(
         truth,
@@ -399,7 +426,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         dim=dim,
         k=10,
         version=2,
-        seed=3,
+        seed=SEEDS[rep],
         mix=MIX[mix],
         n=n,
         ops=ops,
@@ -409,7 +436,7 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
         scored_queries=1000,
         first_tune_query=500,
         tune_queries=1000,
-        settle_ops=SETTLE[size] if mix == "aging" else None,
+        settle_ops=SETTLE[size][rep - 1] if mix == "aging" else None,
         checkpoints=13 if mix == "aging" else 11,
     )
     for field in ("pool", "queries"):
@@ -421,7 +448,7 @@ def slow_limit(n):
     return n - (99 * (n - 1) + 50) // 100
 
 
-def outcome(row, marker, size, mix):
+def outcome(row, marker, size, mix, rep):
     """Use the full stream's search count even when only a prefix ran."""
     ops = row["ops"]
     done = count(row["ops_done"], "ops_done")
@@ -440,7 +467,7 @@ def outcome(row, marker, size, mix):
         total += burst
     require(total == done, "inconsistent operation counts")
     writes = (row["add"]["n"], row["update"]["n"], row["delete"]["n"] + burst)
-    expected = WRITES[size, mix]
+    expected = WRITES[size, mix][rep - 1]
     if done == ops:
         require(writes == expected, "unexpected write counts")
         match(row, live_end=row["n"] + writes[0] - writes[2])
@@ -512,6 +539,7 @@ def figures(row, share):
             source[key] = {}
         elif stats and "borrowed_bytes" in stats:
             count(stats["borrowed_bytes"], "borrowed bytes")
+    count(row["mem"]["library_start_trimmed"]["total_kib"], "start memory")
     return (
         number(checks[0]["idle_p99_us"], "initial p99") / 1000,
         call / 1000,
@@ -519,11 +547,46 @@ def figures(row, share):
         recalls[0],
         mean(recalls),
         min(recalls),
+        summary.at_start(row),
         summary.peak(*summary.PHASES)(row),
         summary.at_end(row),
         share * 100,
         number(row["effort_tune_recall"], "tuning recall"),
     )
+
+
+def static_reading(row, failed):
+    """The static test of a result line: search p50 and p99 in ms, recall, and the memory the library holds before the first write.
+    None of them for a failed run that cannot say how many borrowed bytes belong to its memory, or for a static test whose searches
+    waited for the disk, unless the static test itself reached the memory limit, or ran while the package was throttled beyond the heat rule (both rules on
+    the static test alone: the stream of a full run can be clean beside it)."""
+    stats = row.get("adapter_stats_load")
+    if row["vectors_borrowed"] and not (isinstance(stats, dict) and "borrowed_bytes" in stats):
+        require(failed, "invalid statistics for borrowed vectors")
+        return ()
+    if not isinstance(stats, dict):
+        row = row | {"adapter_stats_load": {}}
+    elif "borrowed_bytes" in stats:  # it goes into the start memory
+        count(stats["borrowed_bytes"], "borrowed bytes")
+    initial = row["checkpoints"][0]
+    count(row["mem"]["library_start_trimmed"]["total_kib"], "start memory")
+    p50, p99 = (number(initial[f"idle_{k}_us"], f"initial {k}") for k in ("p50", "p99"))
+    require(p50 <= p99, "initial p99 below p50")
+    recall = number(initial["recall"], "initial recall")
+    require(recall <= 1, "invalid recall")
+    searches = count(initial["idle_timed_queries"], "timed searches")
+    waited = count(initial["idle_over_2ms_with_major_fault"], "searches that read from the disk")
+    require(waited <= searches, "more disk reads than searches")
+    seconds, throttled = number(initial["idle_s"], "static test time"), initial["idle_throttled_ms"]
+    # the limit of the static test alone: one reached later in the stream says nothing about these searches. None: no counter
+    reached = initial["idle_memory_max_events"]
+    at_limit = reached is not None and count(reached, "memory limit events") > 0
+    # None: the driver could not read the counter, so nothing says the package was not throttled
+    require(seconds > 0, "invalid static test time")
+    hot = throttled is None or heat.too_hot(number(throttled, "throttled time") / 1000, seconds)
+    if hot or (not at_limit and waited > summary.FROM_DISK * searches):
+        return ()
+    return p50 / 1000, p99 / 1000, recall, summary.at_start(row)
 
 
 def heat_share(folder, row, env):
@@ -533,10 +596,16 @@ def heat_share(folder, row, env):
         require(math.isfinite(t) and math.isfinite(v) and v >= 0, "invalid heat counter")
         if i:
             require(t > samples[i - 1][0] and v >= samples[i - 1][1], "unordered heat samples")
-    seconds, duration = heat.measured(samples, number(row["stream_start_unix_s"], "stream start"))
+    if row.get("kind") == "static":
+        seconds, duration = heat.static_test(row)
+        require(
+            number(duration, "static test time") > 0 and number(seconds, "throttled time") >= 0,
+            "invalid heat of the static test",
+        )
+    else:
+        seconds, duration = heat.measured(samples, number(row["stream_start_unix_s"], "start of the measured time"))
     share = seconds / duration
-    message = f"package throttled in the measured time: {seconds:.1f} s of {duration:.1f} s ({share * 100:.2f}%)"
-    require(message in env.splitlines(), "heat.tsv and env.txt disagree")
+    require(heat.message(seconds, duration) in env.splitlines(), "heat.tsv and env.txt disagree")
     return share
 
 
@@ -546,13 +615,20 @@ class Attempt:
     truth: dict
     failure: str
     values: tuple
+    static: tuple = ()
+    source: str = ""
 
 
 def read(folder, lib, size, mix, dataset, verify=None):
     marker = (folder / "RAN").read_text().strip()
     require(marker in ("result", *FAILURES), f"unknown RAN marker {marker!r}")
+    rep, static = repeat(folder.name)
+    require(not static or marker != FAILURES[2], "a static-only run has no stream to return a row in")
     env = (folder / "env.txt").read_text()
     binary = build(folder, lib, size, mix, DATASETS[dataset][0], env)
+    sources = re.findall(r"^source vectors: ([0-9a-f]{64})$", env, re.M)
+    require(len(sources) == 1, "missing fingerprint of the source vectors")
+    source = sources[0]
     verified_launch = False
     if lib.adapter in ("lucene", "jvector"):
         heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
@@ -565,25 +641,31 @@ def read(folder, lib, size, mix, dataset, verify=None):
             verified_launch = True
     if marker in FAILURES[:2]:
         # A kill can interrupt the JSON write. Only the marker and provenance count.
-        return Attempt(binary, None, marker, ()), 0
+        return Attempt(binary, None, marker, (), source=source), 0
     lines = (folder / "result.jsonl").read_text().splitlines()
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
     identity(row, folder.name, lib, size, mix, dataset, verified_launch)
-    failure = outcome(row, marker, size, mix)
-    measured = marker == "result" and not row["violations_deleted_returned"]
+    if static:
+        checks = row["checkpoints"]
+        require(len(checks) == 1 and checks[0]["ckpt"] == 0 and checks[0]["op"] == 0, "expected the static test alone")
+        failure, measured = "", True
+    else:
+        failure = outcome(row, marker, size, mix, rep)
+        measured = marker == "result" and not row["violations_deleted_returned"]
     if measured:
         require("rows in memory at the end: yes " in env, "missing residency check")
     share = heat_share(folder, row, env) if measured else 0
-    if verify is not None and share <= heat.LIMIT and summary.read_from_disk(folder) <= summary.FROM_DISK:
+    if verify is not None and not heat.too_hot(share, 1) and summary.read_from_disk(folder) <= summary.FROM_DISK:
         # identity() has checked JVM options from the launch hash or recorded flags.
         verify(row, lib, bool(failure))
-    values = () if failure else figures(row, share)
-    return Attempt(binary, row.get("truth"), failure, values), share
+    values = () if failure or static else figures(row, share)
+    static_values = static_reading(row, bool(failure))
+    return Attempt(binary, row.get("truth"), failure, values, static_values, source), share
 
 
-def labels(lib, size, mix):
-    return [f"{lib}-{size}-{mix}-r{i}" for i in REPS]
+def labels(lib, size, mix, kind="r"):
+    return [f"{lib}-{size}-{mix}-{kind}{i}" for i in REPS]
 
 
 def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=()):
@@ -592,7 +674,8 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=(
         label: (lib, size, mix)
         for lib in (*libs, *unresolved)
         for size, mix in STREAMS
-        for label in labels(lib, size, mix)
+        for kind in "rs"
+        for label in labels(lib, size, mix, kind)
     }
     attempts, excluded = {}, []
     for root in folders:
@@ -608,7 +691,7 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=(
                 continue
             try:
                 row = parse((folder / "result.jsonl").read_text())
-                if heat_share(folder, row, env) > heat.LIMIT:
+                if heat.too_hot(heat_share(folder, row, env), 1):
                     if size_only is not None:
                         require(
                             folder.name in known and known[folder.name][1] == size_only,
@@ -639,39 +722,71 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=(
         if attempt.failure not in FAILURES[:2] and summary.read_from_disk(folder) > summary.FROM_DISK:
             excluded.append((label, "disk waits"))
             continue
-        if share > heat.LIMIT:
+        if heat.too_hot(share, 1):
             excluded.append((label, "heat above 5%"))
+            continue
+        # a static-only run is nothing but its reading: one that is not accepted is no run, and the label is offered again
+        if repeat(label)[1] and not attempt.failure and not attempt.static:
+            excluded.append((label, "static reading rejected"))
             continue
         if label in runs:
             sys.exit(f"{label} has a counted run in two folders")
         lib, size, mix = known[label]
         driver = attempt.build[1]
         require(inputs.setdefault("driver", driver) == driver, f"{label}: driver changed")
+        # each repeat has its own truth and aging pool: this says that all of them come from the same file of vectors
+        require(inputs.setdefault("source", attempt.source) == attempt.source, f"{label}: different source vectors")
         require(builds.setdefault(lib, attempt.build) == attempt.build, f"{label}: build changed")
         if attempt.truth:
             fingerprint = attempt.truth["queries"]
             require(inputs.setdefault("queries", fingerprint) == fingerprint, f"{label}: different queries")
-            require(
-                inputs.setdefault((size, mix), attempt.truth) == attempt.truth, f"{label}: different stream or pool"
-            )
+            key = size, mix, repeat(label)[0]
+            require(inputs.setdefault(key, attempt.truth) == attempt.truth, f"{label}: different stream or pool")
         runs[label] = attempt
     return runs, excluded
 
 
+def static_readings(runs, lib, size, mix):
+    """The accepted static readings, at most one for each repeat: the timed run's, else the static-only run's."""
+    for pair in zip(labels(lib, size, mix), labels(lib, size, mix, "s")):
+        if found := next((runs[x].static for x in pair if x in runs and runs[x].static), None):
+            yield found
+
+
+def static_due(runs, lib, size, mix):
+    """The next static-only run for a repeat that has no reading and gets no further timed run, or None. A static-only run that failed ends
+    them for the workload."""
+    for timed, alone in zip(labels(lib, size, mix), labels(lib, size, mix, "s")):
+        if alone in runs:
+            if runs[alone].failure:
+                return None
+        elif not (timed in runs and runs[timed].static):
+            return alone
+    return None
+
+
 def schedule(libs, runs, sizes=SIZES):
-    """Offer the first missing repetition of either workload. One failure stops the whole pair."""
+    """Offer the first missing repetition of either workload. One failure stops the whole pair, and static-only runs then fill in the static
+    readings that are missing."""
     for size in sizes:
         for lib in libs:
             groups = [labels(lib, size, mix) for mix in summary.NAMES]
             if any(runs[label].failure for group in groups for label in group if label in runs):
+                yield from filter(None, (static_due(runs, lib, size, mix) for mix in summary.NAMES))
                 continue
             for group in groups:
                 first = next((label for label in group if label not in runs), None)
                 if first:
                     yield first
+            # a timed run whose static reading was rejected is not run again: a static-only run gives that reading
+            for mix, group in zip(summary.NAMES, groups):
+                if all(label in runs for label in group) and (alone := static_due(runs, lib, size, mix)):
+                    yield alone
 
 
 def cell(values, digits):
+    if not values:
+        return "none"
     return f"{median(values):.{digits}f} ({min(values):.{digits}f} to {max(values):.{digits}f})"
 
 
@@ -695,6 +810,7 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
         "Initial recall@10",
         "Mean recall@10",
         "Lowest recall@10",
+        "Start (MiB)",
         "Peak (MiB)",
         "End (MiB)",
         "Heat (%)",
@@ -705,6 +821,9 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
     for size in sizes:
         for lib, spec in libs.items():
             groups = [labels(lib, size, mix) for mix in summary.NAMES]
+            alone = (x for mix in summary.NAMES for x in labels(lib, size, mix, "s"))
+            if broken := [f"{x} ({runs[x].failure})" for x in alone if x in runs and runs[x].failure]:
+                status.append(f"- Static test failed: {', '.join(broken)}")
             failures = [f"{x} ({runs[x].failure})" for group in groups for x in group if x in runs and runs[x].failure]
             missing = [x for group in groups for x in group if x not in runs]
             if failures or missing:
@@ -715,17 +834,38 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
                     status.append(f"- {state}: {', '.join(missing)}")
                 continue
             for mix, group in zip(summary.NAMES, groups):
-                values = zip(*(runs[label].values for label in group))
-                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 2, 4))]
+                values = list(zip(*(runs[label].values for label in group)))
+                values[0] = [reading[1] for reading in static_readings(runs, lib, size, mix)]  # initial p99
+                cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 1, 2, 4))]
+                if len(values[0]) < len(group):  # a static reading was not accepted: `next` still asks for it
+                    cells[0] += f", {len(values[0])} of {len(group)} readings"
                 tables["reference" in spec.flags].append([lib, size, summary.NAMES[mix], *cells])
     for reference, title in ((False, "Libraries"), (True, "Scan reference")):
         print(f"## {title}\n")
         print(summary.lines_of(headings, tables[reference]) if tables[reference] else "No qualifying runs.")
         print()
+    report_static(libs, runs, sizes)
     print("## Incomplete pairs\n")
     print("\n".join(status) or "None.")
     print("\n## Excluded attempts\n")
     print("\n".join(f"- {label} ({reason})" for label, reason in excluded) or "None.")
+
+
+def report_static(libs, runs, sizes):
+    """Every static reading, also those of libraries that failed later or only ran the static test."""
+    headings = ["Library", "Size", "Workload", "Readings", "p50 (ms)", "p99 (ms)", "Recall@10", "Start (MiB)"]
+    rows = []
+    for size in sizes:
+        for lib in libs:
+            for mix in summary.NAMES:
+                found = list(static_readings(runs, lib, size, mix))
+                if found:
+                    cells = [cell(v, d) for v, d in zip(zip(*found), (3, 3, 4, 1))]
+                    rows.append([lib, size, summary.NAMES[mix], str(len(found)), *cells])
+    print("## Static test\n")
+    print(f"Searches on the new index before any write, on the {STREAM_QUERIES:,} queries that the stream asks.\n")
+    print(summary.lines_of(headings, rows) if rows else "No readings.")
+    print()
 
 
 def main(argv=None):

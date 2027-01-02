@@ -26,7 +26,7 @@ struct bk_index {
     float v[CAP][DIM];
     unsigned char live[CAP];
     long born[CAP], writes;
-    long search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
+    long search_us, written_search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
     long maint_sleep_us, busy_search_us, flush_us;
     long spike_mib, idle_poll_us;
     int maintaining; /* a maintenance call is running */
@@ -80,6 +80,7 @@ int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_ind
     if (!h) return BK_E_INTERNAL;
     pthread_mutex_init(&h->mu, NULL);
     h->search_us = param(json, "search_us");
+    h->written_search_us = param(json, "written_search_us"); /* a search after the first write, so not the static test's */
     h->pool_search = param(json, "pool_search");
     h->maint_us = param(json, "maint_us");
     h->need_effort = param(json, "need_effort");
@@ -175,6 +176,7 @@ int bk_search(bk_index* h, const float* q, uint32_t k, double effort, uint64_t* 
     } else {
         burn(h->search_us);
     }
+    if (h->writes) burn(h->written_search_us);
     /* a search beside a maintenance call is slower: the call is taking the machine */
     if (__atomic_load_n(&h->maintaining, __ATOMIC_SEQ_CST)) nap(h->busy_search_us);
     double best[16];

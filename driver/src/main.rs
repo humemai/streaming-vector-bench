@@ -123,8 +123,8 @@ fn main() {
     let kv = v[2..]
         .chunks(2)
         .map(|c| {
-            if v[1] == "run" && c[1] == "--calibrate-only" {
-                die("--calibrate-only must be a key followed by 1 or 0");
+            if v[1] == "run" && matches!(c[1].as_str(), "--calibrate-only" | "--static-only") {
+                die(&format!("{} must be a key followed by 1 or 0", c[1]));
             }
             (c[0].trim_start_matches("--").to_string(), c[1].clone())
         })

@@ -2,10 +2,11 @@
 # One run of the benchmark: `OUT=<label> bash run_ab.sh`. <size>: 100k or 1m.
 #   build                  clones COMMIT, builds the driver and every adapter of settings.tsv, runs their conformance check, writes machine facts (untimed)
 #   data                   checks the vector files (untimed)
-#   truth-<size>           the aging pool and the exact answers of both streams (untimed)
+#   truth-<size>[-r<k>]    the aging pools and the exact answers of both streams, for repeats 1 to 3 or for one repeat (untimed)
 #   smoke                  every library on a small write stream and a small aging stream (untimed)
-#   keep-<size>            reads the rows of a size into memory and keeps them there; start it before the runs of that size (untimed)
-#   <library>-<size>-<write|aging>-r<1..5>   one timed run
+#   keep-<size>[-r<k>]     reads the rows of a size into memory and keeps them there; start it before the runs of that size (untimed)
+#   <library>-<size>-<write|aging>-r<1..5>   one timed run, with the seed of that repeat (SEEDS in config.env)
+#   <library>-<size>-<write|aging>-s<1..5>   one static-only run: the static test of that repeat, no stream
 #   order                  prints the runs in the order to start them
 #   summary                writes the tables from the results
 # Results: results/<label>/{result.jsonl, console.txt, env.txt, load.tsv, LINE, RAN}. Exit: 0 ran, 2 usage, SHA256SUMS, or a bad list, 3 the program failed,
@@ -80,12 +81,23 @@ params_of() { # library rows : with its Java heap of the size filled in, and SQR
     local p="${PARAMS[$1]//HEAP_MB/$h}"
     echo "${p//SQRT_N/$(awk -v n="$2" 'BEGIN{printf "%.0f", sqrt(n)}')}"
 }
-size_vars() { # size
-    [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
+of_repeat() { # list repeat : the value of one repeat. A list holds one value for each repeat; a single value holds for all
     local v
+    read -ra v <<< "$1"
+    if [ "${#v[@]}" -le 1 ]; then echo "${v[0]:-}"; else [ -n "${v[$2 - 1]:-}" ] && echo "${v[$2 - 1]}"; fi
+}
+SEED="$(of_repeat "$SEEDS" 1)" # until a repeat is chosen (the smoke)
+size_vars() { # size [repeat]
+    [[ " $SIZES " == *" $1 "* ]] || refuse "no size $1" 2
+    local v rep="${2:-1}"
     SIZE="$1"
-    v="N_$1"; N="${!v}"; v="WRITE_OPS_$1"; WRITE_OPS="${!v}"; v="AGING_OPS_$1"; AGING_OPS="${!v}"; v="SETTLE_$1"; SETTLE="${!v}"
-    local key; key="$(echo "$POOL_SOURCE $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
+    SEED="$(of_repeat "$SEEDS" "$rep")" || refuse "no seed for repeat $rep" 2
+    v="N_$1"; N="${!v}"
+    v="WRITE_OPS_$1"; WRITE_OPS="$(of_repeat "${!v}" "$rep")" || refuse "no write length of $1 for repeat $rep" 2
+    v="AGING_OPS_$1"; AGING_OPS="$(of_repeat "${!v}" "$rep")" || refuse "no aging length of $1 for repeat $rep" 2
+    v="SETTLE_$1"; SETTLE="$(of_repeat "${!v}" "$rep")" || refuse "no refill checkpoint of $1 for repeat $rep" 2
+    # with the size and the time of the file of vectors: one replaced at the same path must not find the aging pool made from the old one
+    local key; key="$(echo "$POOL_SOURCE $(stat -c '%s %Y' "$POOL_SOURCE" 2> /dev/null) $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
     TRUTH_WRITE="$TRUTHS/write-$N-${WRITE_OPS:-default}-$key.bin"
     AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-w$SETTLE-$key.bin"
     TRUTH_AGING="$TRUTHS/aging-$N-$AGING_OPS-w$SETTLE-$key.bin"
@@ -163,12 +175,18 @@ for record, mix, ops in zip(records, sys.argv[2::2], sys.argv[3::2], strict=True
 ' "$@"
 }
 
+knows_static() { # an older driver ignores --static-only, runs the whole stream instead, and writes another result format
+    local said
+    said="$("$D" run --static-only 2 2>&1)" || :
+    [[ "$said" == *"--static-only expects 0 or 1"* ]]
+}
+
 p99_driver_matches() {
     [[ "$P99_DRIVER_SHA256" =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum < "$D" | cut -d" " -f1)" = "$P99_DRIVER_SHA256" ]
 }
 
 timed() { # line library mix n ops pool truth span : a counted run
-    local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=()
+    local line="$1" l="$2" mix="$3" span="$8" rc=0 a b mon from=("${STATIC[@]}")
     case "${ADAPTER[$l]}" in
         lucene|jvector)
             [[ -z "${_JAVA_OPTIONS:-}" && -z "${JAVA_TOOL_OPTIONS:-}" && -z "${JDK_JAVA_OPTIONS:-}" ]] ||
@@ -184,16 +202,26 @@ timed() { # line library mix n ops pool truth span : a counted run
                 line+=" jvm_options $(printf '%s' "${!heap_opts:-}" | sha256sum | cut -c1-8)"
             fi ;;
     esac
-    [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
+    [ "$mix" != write ] || from+=(--first-row "$NEW_START") # the aging pool starts at its own row 0
+    from+=(--rep "$r")
     [[ "$SEARCH_P99_LIMIT_US" =~ ^(0|[1-9][0-9]*)$ ]] || refuse "config.env: bad SEARCH_P99_LIMIT_US" 2
     if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
         p99_driver_matches || refuse "pin the p99 driver in config.env and use that exact binary" 4
         from+=(--search-p99-limit-us "$SEARCH_P99_LIMIT_US")
         line+=" search_p99_limit_us $SEARCH_P99_LIMIT_US max_lag_s none"
     fi
+    if [ "${#STATIC[@]}" != 0 ] || [ "${KIT_MATCHED:-0}" = 1 ]; then
+        knows_static || refuse "$l: the driver is older than this kit (--static-only, result format 4): build it from a commit that has both" 4
+    fi
     if [ "${KIT_MATCHED:-0}" = 1 ]; then line+=" mix ${DRIVER_MIX[$mix]}"; fi
     if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
+    if [ "${#STATIC[@]}" != 0 ]; then line+=" static"; fi
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
+    # a sample of the rows the runs read, which the report requires to be the same for every run
+    local source_rows
+    source_rows="$(uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
+        --scored "$SCORED_FIRST:$SCORED" --effort "$EFFORT_FIRST:$EFFORT" 2>> "$R/console.txt" | sed -n 's/^pool: .* sha256 //p')"
+    [[ "$source_rows" =~ ^[0-9a-f]{64}$ ]] || fail "$l: the file of vectors cannot be read (console.txt)"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
@@ -216,11 +244,13 @@ timed() { # line library mix n ops pool truth span : a counted run
               digest=$(printf '%s' "${!opt_name:-}" | sha256sum)
               printf 'JVM options SHA256 %s\n' "${digest%% *}" ;;
       esac
+      echo "source vectors: $source_rows"
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 8>&- 9>&- & mon=$!
     a="$(snap)"; heat > "$R/heat.tsv" || :
     (while sleep 5; do heat || :; done) >> "$R/heat.tsv" 8>&- 9>&- & local heat_watch=$!
+    export BK_HEAT_FILE="$heat_file" # the driver reads it around the static test
     events() { awk -v k="$1" '$1==k{n=$2} END{print n+0}' "$cg/memory.events" 2> /dev/null || echo 0; }
     local oom kills said; oom="$(events oom)"; kills="$(events oom_kill)"; said=$(stat -c %s "$R/console.txt" 2> /dev/null || echo 0)
     # after an out-of-memory kill a service manager may stop the whole job: caught, so that the run is still recorded
@@ -242,7 +272,8 @@ timed() { # line library mix n ops pool truth span : a counted run
     if [ "$rc" != 0 ] || [ "$(wc -l < "$R/result.jsonl")" != 1 ]; then echo "program failed" > "$R/RAN"; fail "$l: no result row (exit $rc)"; fi
     check_mixes "$R/result.jsonl" "${DRIVER_MIX[$mix]}" "$5" || refuse "$l: check the driver and workload" 4
     ! deleted_back "$R/result.jsonl" || { echo "a deleted row came back" > "$R/RAN"; fail "$l: a deleted row came back"; }
-    if [ "$SEARCH_P99_LIMIT_US" != 0 ]; then
+    # a static-only run has no stream for the limit to stop
+    if [ "$SEARCH_P99_LIMIT_US" != 0 ] && [ "${#STATIC[@]}" = 0 ]; then
         uv run --no-project python -I -B -c '
 import json, sys
 with open(sys.argv[1]) as f:
@@ -254,7 +285,7 @@ if "max_lag_s" not in record or record["max_lag_s"] is not None:
     sys.exit("driver did not disable the per-operation delay limit")
 ' "$R/result.jsonl" "$SEARCH_P99_LIMIT_US" || refuse "$l: check the driver version and the search p99 limit" 4
     fi
-    [ "$left" = 0 ] || fail "$l: rows left memory during the run: not counted, start keep-<size> and run it again" 4
+    [ "$left" = 0 ] || fail "$l: rows left memory during the run: not counted, start keep-$size$again and run it again" 4
     if [ -z "${KIT_ANY_HEAT:-}" ]; then
         local hot=0 said_heat; said_heat="$(uv run --no-project python -I -B "$HERE/heat.py" "$R/heat.tsv" "$R/result.jsonl")" || hot=$?
         echo "$said_heat" >> "$R/env.txt"
@@ -262,6 +293,8 @@ if "max_lag_s" not in record or record["max_lag_s"] is not None:
     fi
     echo "result" > "$R/RAN"
 }
+
+STATIC=() # set for a static-only run
 
 # Earlier drivers accept unknown mix names and silently generate another stream.
 if [ "${KIT_MATCHED:-0}" = 1 ]; then
@@ -322,16 +355,30 @@ case "$OUT" in
             --scored "$SCORED_FIRST:$SCORED" --effort "$EFFORT_FIRST:$EFFORT" 2>&1 | tee -a "$R/console.txt" || fail data ;;
     truth-*)
         [ -x "$D" ] || refuse "run OUT=build first"
-        size_vars "${OUT#truth-}"; mkdir -p "$TRUTHS"
-        gen "$POOL_SOURCE" "$N" "$WRITE_OPS" write "$TRUTH_WRITE" --first-row "$NEW_START" "${RANGES[@]}" || fail "truth of the write stream"
-        took="$(truth_rows "$TRUTH_WRITE")"; [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH_WRITE:?}" "${TRUTH_WRITE:?}.tune"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; }
-        aging_pool "$POOL_SOURCE" "$N" "$AGING_OPS" "$SETTLE" "$AGING_POOL" --first-row "$NEW_START" || fail "aging pool"
-        gen "$AGING_POOL" "$N" "$AGING_OPS" aging "$TRUTH_AGING" --settle-ops "$SETTLE" "${RANGES[@]}" || fail "truth of the aging stream" ;;
+        [[ "$OUT" =~ ^truth-([a-z0-9]+)(-r([1-5]))?$ ]] || refuse "unknown label $OUT" 2
+        size="${BASH_REMATCH[1]}"; reps="${BASH_REMATCH[3]:-1 2 3}"
+        mkdir -p "$TRUTHS"
+        for r in $reps; do
+            size_vars "$size" "$r"
+            gen "$POOL_SOURCE" "$N" "$WRITE_OPS" write "$TRUTH_WRITE" --first-row "$NEW_START" "${RANGES[@]}" || fail "truth of the write stream"
+            took="$(truth_rows "$TRUTH_WRITE")"; [ -n "$took" ] && [ "$took" -le "$NEW_ROWS" ] || { rm -f "${TRUTH_WRITE:?}" "${TRUTH_WRITE:?}.tune"; fail "the write stream takes ${took:-?} rows, NEW_ROWS is $NEW_ROWS"; }
+            aging_pool "$POOL_SOURCE" "$N" "$AGING_OPS" "$SETTLE" "$AGING_POOL" --first-row "$NEW_START" || fail "aging pool"
+            gen "$AGING_POOL" "$N" "$AGING_OPS" aging "$TRUTH_AGING" --settle-ops "$SETTLE" "${RANGES[@]}" || fail "truth of the aging stream"
+        done ;;
     keep-*)
         [ -x "$D" ] || refuse "run OUT=build first"
-        size_vars "${OUT#keep-}"
-        [ -s "$TRUTH_WRITE" ] && [ -s "$AGING_POOL" ] || refuse "run OUT=truth-${OUT#keep-} first"
-        warmth keep "$KEEP_HOURS" "$POOL_SOURCE:$NEW_START:$(truth_rows "$TRUTH_WRITE")" "$AGING_POOL:0:all" 2>&1 | tee -a "$R/console.txt" || fail keep ;;
+        [[ "$OUT" =~ ^keep-([a-z0-9]+)(-r([1-5]))?$ ]] || refuse "unknown label $OUT" 2
+        size="${BASH_REMATCH[1]}"; reps="${BASH_REMATCH[3]:-1 2 3}"
+        # the write streams read the same rows from NEW_START on, the longest of them all of it; each seed has its own aging pool
+        rows=0; pools=()
+        for r in $reps; do
+            size_vars "$size" "$r"
+            [ -s "$TRUTH_WRITE" ] && [ -s "$AGING_POOL" ] || refuse "run OUT=truth-${OUT#keep-} first"
+            took="$(truth_rows "$TRUTH_WRITE")"
+            [ "$took" -le "$rows" ] || rows="$took"
+            pools+=("$AGING_POOL:0:all")
+        done
+        warmth keep "$KEEP_HOURS" "$POOL_SOURCE:$NEW_START:$rows" "${pools[@]}" 2>&1 | tee -a "$R/console.txt" || fail keep ;;
     smoke)
         [ -x "$D" ] || refuse "run OUT=build first"
         if [ "${KIT_MATCHED:-0}" = 1 ]; then suffix+="-matched"; fi
@@ -366,18 +413,21 @@ case "$OUT" in
         uv run --no-project python -I -B "$HERE/summary.py" "$RESULTS" --settings "${KIT_SETTINGS:-$HERE/settings.tsv}" > "$R/tables.md" || fail summary
         cat "$R/tables.md" ;;
     *)
-        [[ "$OUT" =~ ^([a-z0-9-]+)-(100k|1m)-(write|aging)-r[1-5]$ ]] || refuse "unknown label $OUT" 2
-        l="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"
+        [[ "$OUT" =~ ^([a-z0-9-]+)-(100k|1m)-(write|aging)-(r|s)([1-5])$ ]] || refuse "unknown label $OUT" 2
+        l="${BASH_REMATCH[1]}"; size="${BASH_REMATCH[2]}"; mix="${BASH_REMATCH[3]}"; r="${BASH_REMATCH[5]}"
+        [ "${BASH_REMATCH[4]}" = r ] || STATIC=(--static-only 1)
         [ -n "${ADAPTER[$l]:-}" ] || refuse "no library $l" 2
         filled "$l"
         [ -x "$D" ] && passed "$l" || refuse "$l is not built, or did not pass the CPU check or conformance: run OUT=build"
-        size_vars "$size"
+        size_vars "$size" "$r"
+        again="" # the suffix of the truth and keep labels that make this run's own files: repeats 4 and 5 are not in the plain ones
+        [ "$r" -le 3 ] || again="-r$r"
         if [ "$mix" = write ]; then truth="$TRUTH_WRITE"; pool="$POOL_SOURCE"; ops="$WRITE_OPS"; else truth="$TRUTH_AGING"; pool="$AGING_POOL"; ops="$AGING_OPS"; fi
-        [ -s "$truth" ] && [ -s "$truth.tune" ] && [ -s "$pool" ] || refuse "run OUT=truth-$size first"
+        [ -s "$truth" ] && [ -s "$truth.tune" ] && [ -s "$pool" ] || refuse "run OUT=truth-$size$again first"
         if [ "$mix" = write ]; then span="$pool:$NEW_START:$(truth_rows "$truth")"; else span="$pool:0:all"; fi
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
-        warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
+        warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size$again beside the runs"
         line="$l $(params_of "$l" "$N") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT target $TARGET"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac

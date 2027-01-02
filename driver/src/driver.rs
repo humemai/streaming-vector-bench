@@ -1,6 +1,7 @@
-//! `run`: one run of one adapter on the update stream. Load, pick the search effort (the same rule for every adapter), replay the
-//! seeded stream (200 operations per second, latency from the scheduled start), score ten checkpoints against the exact answers, and write
-//! one JSON line as a flat result line, with the memory split and the adapter's own stats added.
+//! `run`: one run of one adapter on the update stream. Load, pick the search effort (the same rule for every adapter), time the static
+//! test (the stream's queries before any write), replay the seeded stream (200 operations per second, latency from the scheduled start),
+//! score ten checkpoints against the exact answers, and write one JSON line as a flat result line, with the memory split and the adapter's
+//! own stats added. `--static-only 1` ends after the static test, `--calibrate-only 1` after the effort sweep.
 use crate::Args;
 use crate::callstats::{self, Calls};
 use crate::ffi::{Adapter, Index};
@@ -28,7 +29,7 @@ use vector_stream::score::{
 pub const PIN: &str = env!("CARGO_PKG_VERSION");
 
 /// The shape of the result line. Not the truth file's version (`truth::VERSION`): a new figure in the line leaves the exact answers as they are.
-const RESULT_VERSION: u64 = 3;
+const RESULT_VERSION: u64 = 4;
 
 /// The pool file (a big-ann style file: u32 n, u32 d, then n*d f32) mapped once. The driver reads the stream's vectors from it, and an adapter
 /// that says "borrows_vectors" may keep the pointers it is given.
@@ -249,6 +250,67 @@ pub(crate) fn score(
         recall_on(idx, qs, truth, effort, 1)?.0
     };
     Ok((r, lat))
+}
+
+/// The CPU package's throttled time so far, milliseconds; None where the kernel does not count it. `BK_HEAT_FILE` names another counter.
+fn throttled_ms() -> Option<u64> {
+    let path = std::env::var("BK_HEAT_FILE").unwrap_or_else(|_| {
+        "/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms".into()
+    });
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// What the static test measured, and what may have disturbed it: how many of its searches took over 2 ms and read a page of a mapped
+/// file from the disk (as in the stream), and how long the package was throttled while they ran. The test lasts seconds, so a sampler
+/// outside cannot tell its throttling from that of the work before it.
+struct StaticTest {
+    lat: Vec<u64>,
+    from_disk: u64,
+    seconds: f64,
+    throttled_ms: Option<u64>,
+    memory_max_events: Option<u64>,
+}
+
+/// The static test: search times on the index before any write, on the queries that the stream itself asks (`Ranges::stream_queries`), so
+/// that a difference to the search times in the stream does not come from the queries. One pass warms, the next is timed.
+fn static_test(idx: &Index, qs: &[Vec<f32>], asked: &[usize], effort: f64) -> Res<StaticTest> {
+    let mut lat = Vec::with_capacity(asked.len());
+    let (thread, mut calls) = (callstats::Thread::this(), Calls::default());
+    // from before the warming pass: what it pushes out at the limit is what the timed pass reads from the disk
+    let max0 = memstat::memory_max_events();
+    for &q in asked {
+        idx.search(&qs[q], K, effort)?;
+    }
+    let (throttled0, started) = (throttled_ms(), Instant::now());
+    for &q in asked {
+        let before = thread.mark();
+        let t = Instant::now();
+        idx.search(&qs[q], K, effort)?;
+        let us = t.elapsed().as_micros() as u64;
+        lat.push(us);
+        calls.call(us, before, thread.mark());
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    Ok(StaticTest {
+        lat,
+        from_disk: calls.over_2ms_with_major_fault(),
+        seconds,
+        throttled_ms: throttled0
+            .zip(throttled_ms())
+            .map(|(before, after)| after.saturating_sub(before)),
+        memory_max_events: max0
+            .zip(memstat::memory_max_events())
+            .map(|(before, after)| after.saturating_sub(before)),
+    })
+}
+
+/// A `--key 0|1` option, off when it is not given.
+fn switch(a: &Args, key: &str) -> Res<bool> {
+    match a.get(key).as_deref() {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        _ => Err(format!("--{key} expects 0 or 1").into()),
+    }
 }
 
 /// A vector of `n` entries that is resident before it is used, so that filling it does not count as memory of the adapter.
@@ -577,6 +639,12 @@ impl SearchP99 {
     }
 }
 
+fn unix_s() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
 fn append_result(a: &Args, line: &Value) -> Res<()> {
     let mut f = fs::OpenOptions::new()
         .create(true)
@@ -587,11 +655,12 @@ fn append_result(a: &Args, line: &Value) -> Res<()> {
 }
 
 pub fn run_cmd(a: &Args) -> Res<()> {
-    let calibrate_only = match a.get("calibrate-only").as_deref() {
-        None | Some("0") => false,
-        Some("1") => true,
-        _ => return Err("--calibrate-only expects 0 or 1".into()),
-    };
+    let calibrate_only = switch(a, "calibrate-only")?;
+    // the run ends after the static test: a static reading without a stream
+    let static_only = switch(a, "static-only")?;
+    if calibrate_only && static_only {
+        return Err("--calibrate-only and --static-only are mutually exclusive".into());
+    }
     let adapter = Adapter::load(&a.req("adapter"))?;
     let caps = &adapter.caps;
     let mix = a.req("mix");
@@ -858,21 +927,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             }),
         );
     }
-    // the first checkpoint, scored (not used for the choice)
-    // For paired workloads warm the full held-out set once, then time each row
-    // once. The second pass also supplies recall. Later checkpoints stay short.
-    let paired = matches!(mix.as_str(), "growth" | "window");
-    let (r0, mut lat0) = if paired {
-        recall_on(&idx, &scored, &truth[0], effort, 2)?
-    } else {
-        score(&idx, &scored, &truth[0], effort)?
-    };
+    // the first checkpoint: the static test, then recall over the scored queries (not used for the choice)
+    let mut still = static_test(&idx, &qs, &asked, effort)?;
+    let lat0 = &mut still.lat;
+    let r0 = recall_on(&idx, &scored, &truth[0], effort, 1)?.0;
     let m = memstat::now();
-    let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(&mut lat0, 0.5), "idle_p99_us": pct(&mut lat0, 0.99),
+    let mut ckpt0 = json!({"ckpt": 0, "op": 0, "live": w.len(), "recall": r0, "idle_p50_us": pct(lat0, 0.5), "idle_p99_us": pct(lat0, 0.99),
         "quiet_wait_s": wait0_s, "quiet_wait_ended": wait0_ended, "library": library_rss(m, base_after_load)});
-    if paired {
-        ckpt0["idle_timed_queries"] = json!(lat0.len());
-    }
+    ckpt0["idle_timed_queries"] = json!(lat0.len());
+    ckpt0["idle_over_2ms_with_major_fault"] = json!(still.from_disk);
+    ckpt0["idle_s"] = json!(still.seconds);
+    ckpt0["idle_throttled_ms"] = json!(still.throttled_ms);
+    ckpt0["idle_memory_max_events"] = json!(still.memory_max_events);
     if aging {
         ckpt0["label"] = json!("load");
         ckpt0["renewals"] = json!(0.0);
@@ -881,7 +947,29 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
 
     let io_tune = io_since(io2);
-    let peak_tune = sampler.close(2, || {});
+    // freed heap memory goes back before the first write, so that the start is what the library holds and the stream's peak does not
+    // begin with memory that the C allocator had kept. The effort sweep's peak is read before that.
+    let peak_tune = sampler.close(2, memstat::trim_heap);
+    let library_start_trimmed = library_rss(memstat::now(), base_after_load);
+    if static_only {
+        return append_result(
+            a,
+            &json!({
+                "kind": "static", "result_version": RESULT_VERSION, "arm": label,
+                "adapter": caps.raw, "vectors_borrowed": caps.borrows_vectors, "params": pj, "capacity_hint": capacity_hint,
+                "peak_live_rows": peak_live, "metric": metric_name, "truth": head, "mix": mix, "rate": rate, "n": n, "ops": ops,
+                "seed": seed, "rep": rep, "threads": threads, "setting": effort,
+                "effort_rule": if fixed_effort.is_some() { "fixed" } else { "least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is" },
+                "target_met": target_met, "target": target, "tune_queries": ranges.tune,
+                "tune_truth_from_file": tune_truth_from_file, "effort_grid": grid,
+                "effort_at_grid_top": at_grid_top(effort, &grid), "effort_tune_recall": tune_recall,
+                "effort_bisect_step": EFFORT_STEP, "sweep": sweep, "checkpoints": [ckpt0],
+                "mem": {"library_start_trimmed": library_start_trimmed}, "adapter_stats_load": stats_load,
+                "cpus_allowed": cpus_allowed, "cpus_requested": cpus_req,
+                "pin": PIN,
+            }),
+        );
+    }
     let io_save_and_tune = match io2 {
         // no save: the window began at the end of the load and holds the tuning alone
         _ if io_save.is_none() => io_tune,
@@ -921,9 +1009,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     // the control group's counters around the stream, to say how long the CPU quota held the run back in it
     let cgroup_stream_start = memstat::cgroup();
     // when the measured part starts, for what a kit reads from outside (the host's heat)
-    let stream_start_unix_s = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
+    let stream_start_unix_s = unix_s();
     let mut pace = Pacer::start(rate);
     let (mut aborted, mut done) = (0usize, 0usize);
     let mut p99_stopped = false;
@@ -1167,8 +1253,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let live_end = memstat::size_under(&live).allocated;
     let end = memstat::now();
     let library_end = library_rss(end, base_after_load);
-    // the same reading once freed heap memory has gone back: only here, after the last operation of the stream, so no library runs the stream
-    // on a trimmed heap. The searches of `equal_recall_end` come after it, for every library alike, each timed after an untimed pass
+    // the same reading once freed heap memory has gone back, as before the first operation. The searches of `equal_recall_end` come after
+    // it, for every library alike, each timed after an untimed pass
     memstat::trim_heap();
     let end_trimmed = memstat::now();
     let library_end_trimmed = library_rss(end_trimmed, base_after_load);
@@ -1298,7 +1384,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "library_end_anon_kib": end.anon_kib.saturating_sub(base_after_load.anon_kib), "library_end_anon_trimmed_kib": end_trimmed.anon_kib.saturating_sub(base_after_load.anon_kib),
             "driver_load_block_kib": if caps.borrows_vectors { 0 } else { block_kib },
             "driver_kept_rows_kib": if caps.borrows_vectors { block_kib } else { 0 },
-            "library_end": library_end, "library_end_trimmed": library_end_trimmed,
+            "library_start_trimmed": library_start_trimmed, "library_end": library_end, "library_end_trimmed": library_end_trimmed,
             "peak_load": raw(peak_load), "peak_save": raw(peak_save), "peak_tune": raw(peak_tune),
             "peak_save_and_tune": raw(save_and_tune), "peak_stream": raw(peak_stream), "peak_end": raw(peak_end),
             "note": "peak_* and rss_* subtract nothing; library_peak_* are the peaks less driver_before_open (the driver's queries, truth, stream state, and its block of pool rows; after the load the block of a non-borrowing adapter is gone and leaves the baseline too). Peak total_kib uses the larger of VmHWM (reset at each phase start) and sampled RSS. The sampler reads every 20 ms. Library totals subtract the total baseline once. Each component reports its own increase, floored at zero. The pool file is not mapped"
@@ -1451,33 +1537,56 @@ mod tests {
 
     #[test]
     fn planned_searches_and_aging_turnover_follow_the_seeded_streams() {
-        for (mix, n, ops, searches) in [
-            ("write", 100_000, 93_700, 10_258),
-            ("write", 1_000_000, 939_920, 103_764),
-            ("growth", 10_000, 9_900, 1_928),
-            ("growth", 100_000, 100_110, 19_987),
-            ("growth", 1_000_000, 999_380, 198_973),
+        for (mix, n, seed, ops, searches) in [
+            ("write", 100_000, 3, 93_700, 10_258),
+            ("write", 1_000_000, 3, 939_920, 103_764),
+            ("growth", 10_000, 3, 9_900, 1_928),
+            ("growth", 100_000, 3, 100_110, 19_987),
+            ("growth", 1_000_000, 3, 999_380, 198_973),
+            ("growth", 100_000, 4, 99_770, 19_780),
+            ("growth", 1_000_000, 4, 1_002_200, 200_434),
+            ("growth", 100_000, 5, 100_450, 20_177),
+            ("growth", 1_000_000, 5, 1_002_090, 199_990),
         ] {
             let stream = truth::Stream {
                 n,
                 ops,
-                seed: 3,
+                seed,
                 mix: mix.into(),
                 settle_ops: 0,
             };
             assert_eq!(stream.shape().searches, searches);
         }
-        for (mix, n, ops, settle_ops, searches, turnover) in [
-            ("aging", 100_000, 263_940, 16_479, 52_816, 263_931),
-            ("aging", 1_000_000, 2_639_570, 163_873, 528_344, 2_639_551),
-            ("window", 10_000, 33_230, 2_385, 6_579, 33_217),
-            ("window", 100_000, 332_910, 23_078, 66_339, 332_884),
-            ("window", 1_000_000, 3_333_280, 233_934, 666_343, 3_333_278),
+        // the paired kit's lengths (kit/paired.py), for the seed of each repeat; `rows` is checked for the window stream
+        for (mix, n, seed, ops, settle_ops, searches, turnover, rows) in [
+            ("aging", 100_000, 3, 263_940, 16_479, 52_816, 263_931, 0),
+            (
+                "aging", 1_000_000, 3, 2_639_570, 163_873, 528_344, 2_639_551, 0,
+            ),
+            ("window", 10_000, 3, 33_230, 2_385, 6_579, 33_217, 33_287),
+            (
+                "window", 100_000, 3, 332_910, 23_078, 66_339, 332_884, 333_127,
+            ),
+            (
+                "window", 1_000_000, 3, 3_333_280, 233_934, 666_343, 3_333_278, 3_333_871,
+            ),
+            (
+                "window", 100_000, 4, 333_590, 23_302, 66_356, 333_581, 334_456,
+            ),
+            (
+                "window", 1_000_000, 4, 3_332_600, 232_198, 666_428, 3_332_592, 3_332_338,
+            ),
+            (
+                "window", 100_000, 5, 333_180, 23_440, 66_734, 333_179, 332_892,
+            ),
+            (
+                "window", 1_000_000, 5, 3_333_060, 233_661, 667_062, 3_333_057, 3_331_993,
+            ),
         ] {
             let stream = truth::Stream {
                 n,
                 ops,
-                seed: 3,
+                seed,
                 mix: mix.into(),
                 settle_ops,
             };
@@ -1507,14 +1616,7 @@ mod tests {
             if mix == "window" {
                 assert!(w.blends.is_empty());
                 assert!(w.map.keys().all(|id| *id as usize > n));
-                assert_eq!(
-                    shape.rows,
-                    match n {
-                        10_000 => 33_287,
-                        100_000 => 333_127,
-                        _ => 3_333_871,
-                    }
-                );
+                assert_eq!(shape.rows, rows);
             }
         }
     }

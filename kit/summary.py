@@ -54,6 +54,13 @@ def peak(*phases):
     return mib
 
 
+def at_start(r):
+    """MiB before the first write, after malloc_trim: what the library holds, without freed memory that the C allocator had kept."""
+    held = borrowed(r.get("adapter_stats_load"))
+    start = r["mem"].get("library_start_trimmed")
+    return start["total_kib"] / 1024 + held / 1048576 if start else None
+
+
 def at_end(r):
     """MiB at the end of the stream after malloc_trim: what the library holds, without freed memory that the C allocator had kept."""
     held = borrowed(r.get("adapter_stats_end"))
@@ -125,15 +132,29 @@ def repeat_lines(r):
     return out
 
 
+def without_repeat(line):
+    """A LINE without its seed, which differs between repeats. (The paired study also has other lengths per seed; paired.py reads it.)"""
+    return re.sub(r" seed \d+\b", " seed -", line)
+
+
+def one_schedule(lines):
+    """The LINEs of the repeats without their seeds, when the seeds are one seed for all (the kit's older folders) or one for each repeat;
+    else as they are, so that a mix of the two, which holds some operation sequence twice, is not comparable."""
+    seeds = [m.group(1) if (m := re.search(r" seed (\d+)\b", line)) else None for line in lines]
+    if len(set(seeds)) not in (1, len(seeds)):
+        return set(lines)
+    return {without_repeat(line) for line in lines}
+
+
 def read(runs, lib, size, test):
     """(result lines, what happened in each counted run, its side of the repeat rule, run numbers that are counted, the lines they ran with)."""
-    rows, happened, sides, done, ran_with = [], [], [], [], set()
+    rows, happened, sides, done, ran_with = [], [], [], [], []
     for i in range(1, MORE_RUNS + 1):
         d = runs.get(f"{lib}-{size}-{test}-r{i}")
         if d is None:
             continue
         done.append(i)
-        ran_with.add((d / "LINE").read_text() if (d / "LINE").is_file() else "")
+        ran_with.append((d / "LINE").read_text() if (d / "LINE").is_file() else "")
         what = (d / "RAN").read_text().strip()
         lines = (d / "result.jsonl").read_text().splitlines() if (d / "result.jsonl").is_file() else []
         if lines:
@@ -142,7 +163,7 @@ def read(runs, lib, size, test):
         end = [what] if what not in ("result", "a deleted row came back") else []
         happened.append((events(rows[-1]) if lines else []) + end)
         sides.append(frozenset((repeat_lines(rows[-1]) if lines else []) + end))
-    return rows, happened, sides, done, ran_with
+    return rows, happened, sides, done, one_schedule(ran_with)
 
 
 def cell(values, digits, ends=True):
@@ -154,16 +175,25 @@ def cell(values, digits, ends=True):
     return mid if lo == hi or not ends else f"{mid} ({lo} to {hi})"
 
 
+def at_memory_limit(env):
+    """Whether the run reached its own memory limit, from its env.txt: what it then reads from the disk is its own doing."""
+    return bool(re.search(r"memory\.events:.*\bmax [1-9]", env))
+
+
 def read_from_disk(folder):
     """The share of the searches that took over 2 ms and had to read a page of a mapped file from the disk. The kernel throws such pages out when the
     machine is short of memory, which is the neighbors' doing. It is 0, so the run is counted, for what is the library's own: a run that reached its own
     memory limit (memory.events max), one that failed, and one that returned a deleted row."""
     f, env = folder / "result.jsonl", folder / "env.txt"
     lines = f.read_text().splitlines() if f.is_file() else []
-    at_limit = re.search(r"memory\.events:.*\bmax [1-9]", env.read_text()) if env.is_file() else None
+    at_limit = env.is_file() and at_memory_limit(env.read_text())
     if not lines or at_limit or (folder / "RAN").read_text().strip() != "result":
         return 0
     r = json.loads(lines[-1])
+    # a static-only run has no stream: its searches are those of the static test
+    if r.get("kind") == "static":
+        c = r["checkpoints"][0]
+        return c["idle_over_2ms_with_major_fault"] / c["idle_timed_queries"]
     if r["violations_deleted_returned"]:
         return 0
     s = r["search"]
@@ -188,7 +218,7 @@ def counted(folders):
             if d.name in runs:
                 sys.exit(f"{d.name} has a counted run in two folders: {runs[d.name]} and {d}")
             line = (d / "LINE").read_text().strip() if (d / "LINE").is_file() else ""
-            metric = "l2" if line.endswith(" metric l2") else "cosine"
+            metric = "l2" if line.removesuffix(" static").endswith(" metric l2") else "cosine"
             # A crash can leave only LINE. Older cosine runs have no metric in LINE.
             if (d / "result.jsonl").is_file() and (rows := (d / "result.jsonl").read_text().splitlines()):
                 recorded = json.loads(rows[-1]).get("metric", metric)

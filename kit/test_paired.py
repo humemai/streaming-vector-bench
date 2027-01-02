@@ -25,7 +25,7 @@ def test_every_library_gets_the_same_settings():
         assert all(p[key] == 100 for key in build if key in p), name
     assert params["scann"]["leaves"] == 316
     assert paired.parse(LIBS["scann"].sized("1m"))["leaves"] == 1000
-    assert '"leaves":316}' in LIBS["scann"].line("100k", "write", "l2", "local")
+    assert '"leaves":316}' in LIBS["scann"].line("100k", "write", "l2", "local", 1)
     config = Path(__file__).with_name("config.env").read_text()
     assert f"\nTARGET={paired.TARGET}\n" in config
 
@@ -37,6 +37,7 @@ def record(name="hnswlib", recalls=(0.955,), **changes):
     grid = list(map(float, lib.grid().split(",")))
     stats = dict(p, code_bits=32)
     row = dict(
+        kind="core",
         n=100000,
         metric="l2",
         truth=dict(dim=128),
