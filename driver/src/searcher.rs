@@ -115,6 +115,8 @@ pub(crate) struct Arrived {
     pub at: Instant,
     /// how long probes have kept this thread from the index so far: its schedule is that much later
     pub blocked: Duration,
+    /// every search up to the end of the stretch has returned
+    pub complete: bool,
 }
 
 /// One stretch of the stream: the searches up to operation `until`.
@@ -196,13 +198,15 @@ impl Searcher {
                 let gated = guard.is_some();
                 let before = shared.seen.deletes();
                 let (ids, _) = idx.search(v, K, self.effort)?;
+                drop(guard);
+                // checked inside the timed interval, as with one thread
+                let bad = shared.seen.violations(&ids, before);
                 let us = t.elapsed().as_micros() as u64;
                 let sch = if self.rate > 0.0 {
                     stretch.start.elapsed().saturating_sub(due).as_micros() as u64
                 } else {
                     us
                 };
-                drop(guard);
                 self.ended = Some(Instant::now());
                 let r1 = clock.s();
                 let m2 = thread.mark();
@@ -219,7 +223,7 @@ impl Searcher {
                 let (us, sch) = (us.saturating_sub(probe), sch.saturating_sub(probe));
                 self.calls.call(us, m1, m2);
                 self.read_cpu += clock.s() - r1;
-                self.violations += shared.seen.violations(&ids, before);
+                self.violations += bad;
                 self.lat.push(us, sch, i, wait, 0);
                 self.done += 1;
                 self.last_op = i;
@@ -235,6 +239,7 @@ impl Searcher {
             let now = Arrived {
                 at: Instant::now(),
                 blocked: self.blocked,
+                complete: self.plan.get(self.done).is_none_or(|x| x.0 > stretch.until),
             };
             if arrived.send(now).is_err() {
                 break;

@@ -432,8 +432,17 @@ fn two_threads_run_the_same_stream_and_stop_on_a_write_limit() {
             assert_eq!(r["planned_writes"], planned);
             assert_eq!(r["write_p99_stopped"], true);
             assert_eq!(n(&r, "write"), allowed as u64 + 1);
-            assert_eq!(r["aborted_at_op"], r["ops_done"]);
-            assert!(r["ops_done"].as_u64().unwrap() < 1000);
+            // the operation it stopped at: with two threads, searches not yet sent leave the count below it
+            let (at, done) = (
+                r["aborted_at_op"].as_u64().unwrap(),
+                r["ops_done"].as_u64().unwrap(),
+            );
+            if threads == "0" {
+                assert_eq!(at, done);
+            } else {
+                assert!(at >= done && at <= 1000, "{at} {done}");
+            }
+            assert!(done < 1000);
             assert_eq!(r["meets_limits"], false);
             assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
             assert!(r.get("p99_stopped").is_none());

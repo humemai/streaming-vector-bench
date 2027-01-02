@@ -1049,6 +1049,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let mut awaited = Duration::ZERO;
     // this thread's probes since the last stop: one that ran while the search thread was the later of the two cost the stream no time
     let mut probes = Duration::ZERO;
+    // how long probes had kept the search thread from the index at the last stop
+    let mut blocked_seen = Duration::ZERO;
     let (mut stop_at, mut writes_done, mut stopped) = (next_stop(0), 0usize, false);
     let cpu0 = cpu_s();
     // the control group's counters around the stream, to say how long the CPU quota held the run back in it
@@ -1205,7 +1207,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             };
             let theirs_at = theirs.at.saturating_duration_since(start);
             let without_probes = own_arrival.saturating_sub(probes);
-            awaited += theirs_at.saturating_sub(without_probes).min(probes);
+            // less what the probes kept it from the index: that part of its time was no work beside them
+            let working = theirs_at.saturating_sub(theirs.blocked.saturating_sub(blocked_seen));
+            blocked_seen = theirs.blocked;
+            awaited += working.saturating_sub(without_probes).min(probes);
             probes = Duration::ZERO;
             if rate > 0.0 && !in_burst {
                 let now = pace.elapsed();
@@ -1216,7 +1221,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 let due = searcher::due(rate, i, skipped, common, search_waited + theirs.blocked);
                 search_waited += now.saturating_sub(theirs_at.max(due));
             }
-            if shared.as_ref().is_some_and(|s| s.stop.load(Relaxed)) {
+            // a stop that comes with the last calls of the stream cuts nothing off: the final checkpoint stays, as with one thread
+            if !(i == ops && theirs.complete)
+                && shared.as_ref().is_some_and(|s| s.stop.load(Relaxed))
+            {
                 stopped = true;
                 break;
             }
@@ -1360,7 +1368,6 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         if let Some(ended) = found.ended {
             stream_s = stream_s.max(ended.saturating_duration_since(start).as_secs_f64());
         }
-        stopped |= shared.stop.load(Relaxed);
         cls[0] = found.lat;
         calls[0] = found.calls;
         search_p99 = found.p99;
@@ -1369,9 +1376,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         read_cpu += found.read_cpu;
         sent = done.max(found.last_op);
         done = writes_done + found.done;
+        stopped |= shared.stop.load(Relaxed) && done < ops;
     }
     if stopped {
-        aborted = done;
+        aborted = sent;
     }
     let cgroup_stream_end = memstat::cgroup();
     // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
