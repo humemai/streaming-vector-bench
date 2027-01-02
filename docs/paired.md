@@ -62,6 +62,8 @@ For N planned searches, subtract the zero-based rank `round(0.99 × (N − 1))` 
 - The reference is an exhaustive scan of float32 vectors.
 - Delete and cleanup behaviour is each library's own setting.
 
+Qdrant Edge is told to build with HNSW, because its default builds large segments with PiPNN, which does not use `ef_construct`.
+
 Not every library can follow these exactly. NGT's graph has no maximum degree and no build beam: `edges` 16 gives a mean degree of about 32, and `epsilon_build` stays at 0.1. Lance may add one link beyond 32 to reach an otherwise unreachable row. DiskANN3 and SVS prune a full row of 32 links down to 28. RaBitQ-Library stores only compressed codes and is left out.
 
 1. After each build on the initial rows, the driver tries the effort grid on 1,000 tuning queries and bisects to the lowest effort that reaches recall@10 of 0.955. The effort then stays fixed for the stream. Neither latency nor held-out recall selects it.

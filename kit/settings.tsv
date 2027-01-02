@@ -22,7 +22,8 @@ lucene	lucene	{"format":"hnsw","M":16,"beam_width":100,"rescore":false}	form=32-
 # https://github.com/facebookresearch/faiss/blob/44f29b1cbd60a48af764a37d2eacf3fbe3bd004f/faiss/impl/HNSW.cpp#L89 (2 M on level 0)
 faiss	faiss	{"index":"hnswflat","M":16,"ef_construction":100,"rerank_k":0,"rebuild_dead_frac":0.1}	form=32-bit
 # https://docs.rs/crate/qdrant-edge/0.10.0/source/src/segment/index/hnsw_index/config.rs#48 (m0 = 2 m)
-qdrant	qdrant	{"m":16,"ef_construct":100,"quantization":"none","rescore":false}	form=32-bit
+# indexing_algorithm hnsw: under auto, large segments are built with PiPNN, which does not use ef_construct.
+qdrant	qdrant	{"m":16,"ef_construct":100,"indexing_algorithm":"hnsw","quantization":"none","rescore":false}	form=32-bit
 # https://github.com/antgroup/vsag/blob/e18db3eb05b645b26a122c34196bd1af58a1c778/src/algorithm/hgraph/hgraph_parameter.cpp#L113 (max_degree is the bottom layer, half above)
 vsag	vsag	{"base":"fp32","rerank":"none","max_degree":32,"ef_construction":100,"remove_batch":0}	form=32-bit
 # https://github.com/microsoft/DiskANN/blob/b5030451cabbba0bd66cc3f7155a0d99051317ce/diskann/src/graph/config/mod.rs#L509 (max_degree is the most links a row stores;

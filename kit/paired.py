@@ -218,6 +218,9 @@ def check_storage(lib, params, stats, metric, dim):
         elif name == "qdrant":
             match(params, quantization="none")
             match(stats, quantization="none")
+            # the default, auto, builds large segments with PiPNN, which does not use ef_construct
+            match(params, indexing_algorithm="hnsw")
+            match(stats, indexing_algorithm="hnsw")
         elif name == "lance":
             match(params, quantization="none")
         elif name == "zvec":
