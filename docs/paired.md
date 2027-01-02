@@ -215,8 +215,8 @@ measure() {
 Pass all compatible result directories for one dataset and size to `next`. SIFT uses `results-l2` and Cohere uses `results`. The labels are alternatives. Check active jobs before calling `measure <kit> <label>` and check again after each attempt. The kit maps `write` to growth and `aging` to the sliding window.
 
 ```bash
-uv run --no-project python kit/paired.py next --dataset sift paired/sift/*/*/results-l2
-uv run --no-project python kit/paired.py report --dataset sift paired/sift/*/*/results-l2
+uv run --no-project python kit/paired.py next --dataset sift --size 1m paired/sift/1m/*/results-l2
+uv run --no-project python kit/paired.py report --dataset sift --size 1m paired/sift/1m/*/results-l2
 ```
 
 Check `RAN`, logs, resource counters, and overlap after each attempt. Archive invalid attempts with the reason before replacement. Include an archive in reporter inputs only if every attempt in it failed the final heat check. Keep other machine exclusions separate, even if they have a `RAN` marker. Never retry a counted failure.

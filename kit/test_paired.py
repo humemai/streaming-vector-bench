@@ -99,3 +99,12 @@ def test_a_build_that_misses_takes_the_least_effort_near_its_best():
     row |= dict(sweep=sweep, target_met=False, setting=64, effort_tune_recall=0.93)
     assert len(sweep) == n + 4
     paired.tuning(row, lib)
+
+
+def test_check_holds_the_bottom_layer_to_32_links():
+    row, lib = record("lance")
+    good = dict(row["adapter_stats_load"], m0=32, rescore=False)
+    row["adapter_stats_load"] = row["adapter_stats_end"] = good
+    paired.check(row, lib)
+    with pytest.raises(ValueError):
+        paired.check(row | {"adapter_stats_end": good | {"m0": 64}}, lib)

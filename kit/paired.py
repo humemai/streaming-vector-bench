@@ -224,6 +224,8 @@ def check_storage(lib, params, stats, metric, dim):
     for key in built:
         if key in params and key in stats:
             match(stats, **{key: params[key]})
+    if name in ("qdrant", "lance"):  # these report the bottom layer itself
+        match(stats, m0=2 * params["m"])
     off = (
         ("rescore", False),
         ("rerank", "none"),
@@ -700,13 +702,15 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=("report", "next"))
     cli.add_argument("--dataset", choices=DATASETS, required=True)
+    cli.add_argument("--size", choices=SIZES, help="only this size, as the result folders of one kit hold it")
     cli.add_argument("--settings", type=Path, default=Path(__file__).with_name("settings.tsv"))
     cli.add_argument("folders", nargs="+", type=Path)
     args = cli.parse_args(argv)
     try:
         libs = settings(args.settings)
         folders = dict.fromkeys(folder.resolve() for folder in args.folders)
-        runs, excluded = collect(folders, libs, args.dataset, verify=check)
+        sizes = (args.size,) if args.size else tuple(SIZES)
+        runs, excluded = collect(folders, libs, args.dataset, size_only=args.size, verify=check)
         if args.action == "next":
             print(
                 f"{RATE} mixed operations/s per run. Two-CPU quota on performance cores {CPUS}. Labels are alternatives.",
@@ -721,10 +725,10 @@ def main(argv=None):
                 file=sys.stderr,
             )
             print("Never overlap attempts for one dataset, library, and size.", file=sys.stderr)
-            for label in schedule(libs, runs):
+            for label in schedule(libs, runs, sizes):
                 print(label)
         else:
-            report(libs, runs, excluded, args.dataset)
+            report(libs, runs, excluded, args.dataset, sizes)
     except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
         cli.error(str(exc))
 
