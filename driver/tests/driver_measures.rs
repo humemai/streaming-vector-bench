@@ -322,6 +322,7 @@ fn static_only_stops_before_the_stream() {
     assert_eq!(checks[0]["idle_timed_queries"], 5000 - 100 - 50);
     assert!(f(&checks[0]["idle_s"]) > 0.0);
     assert!(checks[0].get("idle_throttled_ms").is_some());
+    assert!(checks[0].get("idle_memory_max_events").is_some());
     assert!(f(&checks[0]["idle_p99_us"]) >= f(&checks[0]["idle_p50_us"]));
     assert_eq!(checks[0]["recall"], 1.0);
     assert!(r["mem"]["library_start_trimmed"]["total_kib"].is_u64());

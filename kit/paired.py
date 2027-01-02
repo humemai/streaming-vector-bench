@@ -555,10 +555,10 @@ def figures(row, share):
     )
 
 
-def static_reading(row, failed, at_limit=False):
+def static_reading(row, failed):
     """The static test of a result line: search p50 and p99 in ms, recall, and the memory the library holds before the first write.
     None of them for a failed run that cannot say how many borrowed bytes belong to its memory, or for a static test whose searches
-    waited for the disk, unless the run was at its memory limit, or ran while the package was throttled beyond the heat rule (both rules on
+    waited for the disk, unless the static test itself reached the memory limit, or ran while the package was throttled beyond the heat rule (both rules on
     the static test alone: the stream of a full run can be clean beside it)."""
     stats = row.get("adapter_stats_load")
     if row["vectors_borrowed"] and not (isinstance(stats, dict) and "borrowed_bytes" in stats):
@@ -578,6 +578,9 @@ def static_reading(row, failed, at_limit=False):
     waited = count(initial["idle_over_2ms_with_major_fault"], "searches that read from the disk")
     require(waited <= searches, "more disk reads than searches")
     seconds, throttled = number(initial["idle_s"], "static test time"), initial["idle_throttled_ms"]
+    # the limit of the static test alone: one reached later in the stream says nothing about these searches. None: no counter
+    reached = initial["idle_memory_max_events"]
+    at_limit = reached is not None and count(reached, "memory limit events") > 0
     # None: the driver could not read the counter, so nothing says the package was not throttled
     require(seconds > 0, "invalid static test time")
     hot = throttled is None or heat.too_hot(number(throttled, "throttled time") / 1000, seconds)
@@ -614,6 +617,7 @@ class Attempt:
     failure: str
     values: tuple
     static: tuple = ()
+    source: str = ""
 
 
 def read(folder, lib, size, mix, dataset, verify=None):
@@ -623,6 +627,9 @@ def read(folder, lib, size, mix, dataset, verify=None):
     require(not static or marker != FAILURES[2], "a static-only run has no stream to return a row in")
     env = (folder / "env.txt").read_text()
     binary = build(folder, lib, size, mix, DATASETS[dataset][0], env)
+    sources = re.findall(r"^source vectors: ([0-9a-f]{64})$", env, re.M)
+    require(len(sources) == 1, "missing fingerprint of the source vectors")
+    source = sources[0]
     verified_launch = False
     if lib.adapter in ("lucene", "jvector"):
         heap = "-Xmx2g" if size == "100k" else "-Xmx12g"
@@ -635,7 +642,7 @@ def read(folder, lib, size, mix, dataset, verify=None):
             verified_launch = True
     if marker in FAILURES[:2]:
         # A kill can interrupt the JSON write. Only the marker and provenance count.
-        return Attempt(binary, None, marker, ()), 0
+        return Attempt(binary, None, marker, (), source=source), 0
     lines = (folder / "result.jsonl").read_text().splitlines()
     require(len(lines) == 1, "expected one result JSON line")
     row = parse(lines[0])
@@ -654,9 +661,8 @@ def read(folder, lib, size, mix, dataset, verify=None):
         # identity() has checked JVM options from the launch hash or recorded flags.
         verify(row, lib, bool(failure))
     values = () if failure or static else figures(row, share)
-    return Attempt(
-        binary, row.get("truth"), failure, values, static_reading(row, bool(failure), summary.at_memory_limit(env))
-    ), share
+    static_values = static_reading(row, bool(failure))
+    return Attempt(binary, row.get("truth"), failure, values, static_values, source), share
 
 
 def labels(lib, size, mix, kind="r"):
@@ -725,6 +731,8 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=(
         lib, size, mix = known[label]
         driver = attempt.build[1]
         require(inputs.setdefault("driver", driver) == driver, f"{label}: driver changed")
+        # each repeat has its own truth and aging pool: this says that all of them come from the same file of vectors
+        require(inputs.setdefault("source", attempt.source) == attempt.source, f"{label}: different source vectors")
         require(builds.setdefault(lib, attempt.build) == attempt.build, f"{label}: build changed")
         if attempt.truth:
             fingerprint = attempt.truth["queries"]

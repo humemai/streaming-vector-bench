@@ -639,6 +639,7 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     env = f"label {name} commit local cpus 0-7\nline {line}\n" + "".join(f"{h * 64}  -\n" for h in "12")
     env += "core assignments: write=p aging=p\n"
     env += "cpu.max 200000 100000, memory.max 8589934592\nrows in memory at the end: yes (fixture)\n"
+    env += "source vectors: " + "c" * 64 + "\n"
     (folder / "LINE").write_text(line + "\n")
     (folder / "RAN").write_text(marker + "\n")
     if marker in ("program failed", "killed by the memory limit"):
@@ -653,7 +654,7 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     ]
     checks[0] |= {"idle_timed_queries": 3000, "idle_p50_us": rep * 500, "idle_over_2ms_with_major_fault": 0}
     # a static-only run's heat is that of its static test, here over the same 100 s as the stream's of a full run
-    checks[0] |= {"idle_s": 100.0, "idle_throttled_ms": heat_ms if static else 0}
+    checks[0] |= {"idle_s": 100.0, "idle_throttled_ms": heat_ms if static else 0, "idle_memory_max_events": 0}
     truth = {
         "metric": metric, "dim": dim, "k": 10, "version": 2, "seed": paired.SEEDS[seeded], "mix": paired.MIX[mix], "n": 100000, "ops": ops,
         "rows": rows, "first_row": 5000000 if mix == "write" else 0, "first_scored_query": 3000,
@@ -689,6 +690,14 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     env += f"package throttled in the measured time: {heat_ms / 1000:.1f} s of 100.0 s ({heat_ms / 1000:.2f}%)\n"
     (folder / "env.txt").write_text(env)
     return folder
+
+
+def test_paired_rejects_a_run_over_other_source_vectors(tmp_path, study):
+    paired_run(tmp_path, study["a"], "write", 1)
+    env = paired_run(tmp_path, study["a"], "write", 2) / "env.txt"
+    env.write_text(env.read_text().replace("c" * 64, "d" * 64))
+    with pytest.raises(ValueError, match="different source vectors"):
+        paired.collect([tmp_path], study, "cohere")
 
 
 @pytest.mark.parametrize("field", ["core", "assignments", "env", "cpus_allowed", "cpus_requested"])
@@ -859,7 +868,10 @@ def test_the_static_reading_of_a_full_run_is_held_to_the_same_rules(tmp_path, st
     clean = paired.static_reading(record, False)
     assert clean
     first["idle_over_2ms_with_major_fault"] = 4  # of 3,000: the stream counts, this reading does not
-    assert paired.static_reading(record, False) == () and paired.static_reading(record, False, at_limit=True) == clean
+    assert paired.static_reading(record, False) == ()
+    first["idle_memory_max_events"] = 2  # the static test itself was at the limit: the disk reads are its own
+    assert paired.static_reading(record, False) == clean
+    first["idle_memory_max_events"] = 0
     (folder / "result.jsonl").write_text(json.dumps(record) + "\n")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert "a-100k-write-r1" in runs and not excluded and not runs["a-100k-write-r1"].static
@@ -903,6 +915,7 @@ def test_a_failed_java_run_without_statistics_can_still_be_reported():
             "idle_over_2ms_with_major_fault": 0,
             "idle_s": 1.0,
             "idle_throttled_ms": 0,
+            "idle_memory_max_events": None,
         }
     ]
     assert paired.static_reading(row, True) == (1.0, 2.0, 0.9, 2.0)

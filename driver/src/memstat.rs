@@ -329,6 +329,16 @@ pub struct Size {
     pub apparent: u64,
 }
 
+/// How often the control group has reached its memory limit so far (`max` in memory.events); None where there is no such counter.
+pub fn memory_max_events() -> Option<u64> {
+    let own = fs::read_to_string("/proc/self/cgroup").ok()?;
+    let rel = own.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let events = format!("/sys/fs/cgroup{}/memory.events", rel.trim_end_matches('/'));
+    let text = fs::read_to_string(events).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("max ")?.trim().parse().ok())
+}
+
 pub fn size_under(p: &std::path::Path) -> Size {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => fs::read_dir(p)

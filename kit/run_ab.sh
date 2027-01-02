@@ -238,6 +238,8 @@ timed() { # line library mix n ops pool truth span : a counted run
               digest=$(printf '%s' "${!opt_name:-}" | sha256sum)
               printf 'JVM options SHA256 %s\n' "${digest%% *}" ;;
       esac
+      # the size and the first MiB of the file of vectors, which the report requires to be the same for every run
+      echo "source vectors: $({ stat -c %s "$POOL_SOURCE"; head -c 1048576 "$POOL_SOURCE"; } | sha256sum | cut -d' ' -f1)"
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 8>&- 9>&- & mon=$!

@@ -268,6 +268,7 @@ struct StaticTest {
     from_disk: u64,
     seconds: f64,
     throttled_ms: Option<u64>,
+    memory_max_events: Option<u64>,
 }
 
 /// The static test: search times on the index before any write, on the queries that the stream itself asks (`Ranges::stream_queries`), so
@@ -275,6 +276,8 @@ struct StaticTest {
 fn static_test(idx: &Index, qs: &[Vec<f32>], asked: &[usize], effort: f64) -> Res<StaticTest> {
     let mut lat = Vec::with_capacity(asked.len());
     let (thread, mut calls) = (callstats::Thread::this(), Calls::default());
+    // from before the warming pass: what it pushes out at the limit is what the timed pass reads from the disk
+    let max0 = memstat::memory_max_events();
     for &q in asked {
         idx.search(&qs[q], K, effort)?;
     }
@@ -294,6 +297,9 @@ fn static_test(idx: &Index, qs: &[Vec<f32>], asked: &[usize], effort: f64) -> Re
         seconds,
         throttled_ms: throttled0
             .zip(throttled_ms())
+            .map(|(before, after)| after.saturating_sub(before)),
+        memory_max_events: max0
+            .zip(memstat::memory_max_events())
             .map(|(before, after)| after.saturating_sub(before)),
     })
 }
@@ -932,6 +938,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     ckpt0["idle_over_2ms_with_major_fault"] = json!(still.from_disk);
     ckpt0["idle_s"] = json!(still.seconds);
     ckpt0["idle_throttled_ms"] = json!(still.throttled_ms);
+    ckpt0["idle_memory_max_events"] = json!(still.memory_max_events);
     if aging {
         ckpt0["label"] = json!("load");
         ckpt0["renewals"] = json!(0.0);
