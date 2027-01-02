@@ -30,6 +30,8 @@ CPUS = "0-7"
 RATE = 500
 # Tuned on the tuning queries with a margin of 0.005 over the 0.95 that is judged (TARGET in config.env).
 TARGET = 0.955
+# The one set of settings of the series: no option takes another, so nothing else can be reported as it.
+SETTINGS = Path(__file__).with_name("settings.tsv")
 SEARCH_P99_LIMIT_US = 100_000
 SIZES = {"100k": 100_000, "1m": 1_000_000}
 MIX = {"write": "growth", "aging": "window"}
@@ -708,11 +710,10 @@ def main(argv=None):
     cli.add_argument("action", choices=("report", "next"))
     cli.add_argument("--dataset", choices=DATASETS, required=True)
     cli.add_argument("--size", choices=SIZES, help="only this size, as the result folders of one kit hold it")
-    cli.add_argument("--settings", type=Path, default=Path(__file__).with_name("settings.tsv"))
     cli.add_argument("folders", nargs="+", type=Path)
     args = cli.parse_args(argv)
     try:
-        libs = settings(args.settings)
+        libs = settings(SETTINGS)
         folders = dict.fromkeys(folder.resolve() for folder in args.folders)
         sizes = (args.size,) if args.size else tuple(SIZES)
         runs, excluded = collect(folders, libs, args.dataset, size_only=args.size, verify=check)
