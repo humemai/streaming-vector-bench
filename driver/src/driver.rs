@@ -1047,6 +1047,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let (mut common, mut search_waited) = (Duration::ZERO, Duration::ZERO);
     // what this thread's schedule moved by while it waited for the search thread: the stream went on, so it stays in the stream's time
     let mut awaited = Duration::ZERO;
+    // this thread's probes since the last stop: one that ran while the search thread was the later of the two cost the stream no time
+    let mut probes = Duration::ZERO;
     let (mut stop_at, mut writes_done, mut stopped) = (next_stop(0), 0usize, false);
     let cpu0 = cpu_s();
     // the control group's counters around the stream, to say how long the CPU quota held the run back in it
@@ -1201,6 +1203,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 stopped = true;
                 break;
             };
+            let theirs_at = theirs.at.saturating_duration_since(start);
+            let without_probes = own_arrival.saturating_sub(probes);
+            awaited += theirs_at.saturating_sub(without_probes).min(probes);
+            probes = Duration::ZERO;
             if rate > 0.0 && !in_burst {
                 let now = pace.elapsed();
                 let mine = searcher::due(rate, i, skipped, pace.shift(), Duration::ZERO);
@@ -1208,8 +1214,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
                 pace.untimed(behind);
                 awaited += behind;
                 let due = searcher::due(rate, i, skipped, common, search_waited + theirs.blocked);
-                let theirs = theirs.at.saturating_duration_since(start);
-                search_waited += now.saturating_sub(theirs.max(due));
+                search_waited += now.saturating_sub(theirs_at.max(due));
             }
             if shared.as_ref().is_some_and(|s| s.stop.load(Relaxed)) {
                 stopped = true;
@@ -1328,6 +1333,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             // thread goes on, and moves its own by what a probe made it wait
             if at_stop {
                 common += took;
+            } else {
+                probes += took;
             }
             shared.untimed_ns.store(common.as_nanos() as u64, Relaxed);
             if at_stop && i < ops {
@@ -1342,17 +1349,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         }
     }
     let mut stream_s = pace.elapsed().as_secs_f64();
-    // the search thread ends before anything else is asked of the index; maintenance is given `max_drain` to finish its call first
-    let mut quieted = None;
+    // the search thread ends, its last search with it, before anything else is asked of the index and before the stream's counters are read
     let mut sent = done;
     if let (Some(s), Some(shared)) = (searching, &shared) {
         if stopped {
             shared.stop.store(true, Relaxed);
         }
-        maint.hold(true);
-        let w0 = driver_clock.s();
-        quieted = Some(maint.wait_quiet(max_drain));
-        untimed_cpu += (driver_clock.s() - w0).max(0.0);
         let found = s.finish()?;
         // after an early stop a search can still be in flight when this thread has left the stream
         if let Some(ended) = found.ended {
@@ -1378,12 +1380,9 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     untimed_cpu += (driver_clock.s() - c0).max(0.0);
     // no new call starts, and one that is running ends first: what it has used so far would else count as idle polling
     maint.hold(true);
-    let (before_drain_s, before_drain_ended) = quieted.unwrap_or_else(|| {
-        let w0 = driver_clock.s();
-        let r = maint.wait_quiet(max_drain);
-        untimed_cpu += (driver_clock.s() - w0).max(0.0);
-        r
-    });
+    let w0 = driver_clock.s();
+    let (before_drain_s, before_drain_ended) = maint.wait_quiet(max_drain);
+    untimed_cpu += (driver_clock.s() - w0).max(0.0);
     // read right before the drain starts its own reading: maintenance that runs beside bk_stats is counted, the driver's own call is not
     let stream_cpu = cpu_s() - cpu0;
     let sampler_cpu = (sampler.cpu_s() - sampler0 - sampler_in_blocks).max(0.0);
