@@ -654,7 +654,9 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
     print("Write-heavy (growth) and sliding window (window) each target 20% searches and 20% updates.\n")
     print("Shared host, up to four concurrent jobs. Scheduled search p99 must be at most 100 ms in each run.\n")
     print("Three runs per workload. Each cell gives the median (minimum to maximum).\n")
-    print(f"A tuning recall below {TARGET} marks a build that missed the target at every search effort.\n")
+    print(
+        f"Tuning recall@10 is at the chosen effort. Below {TARGET}, no value of the effort grid reached the target.\n"
+    )
     headings = [
         "Library",
         "Size",
