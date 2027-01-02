@@ -124,3 +124,13 @@ def test_the_scan_reference_must_be_exhaustive():
     paired.check(row, lib)
     with pytest.raises(ValueError):
         paired.check(row, paired.Library("scan", lib.adapter, lib.params, {"reference": ""}))
+
+
+def test_check_reads_back_partitions_and_alpha():
+    for name, key, good, bad in (("lance", "partitions", 1, 8), ("diskann3", "alpha", 1.2000000476837158, 2.0)):
+        row, lib = record(name)
+        stats = dict(row["adapter_stats_load"], m0=32, rescore=False, rerank_f16=False) | {key: good}
+        row["adapter_stats_load"] = row["adapter_stats_end"] = stats
+        paired.check(row, lib)
+        with pytest.raises(ValueError):
+            paired.check(row | {"adapter_stats_end": stats | {key: bad}}, lib)

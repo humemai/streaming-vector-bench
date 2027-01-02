@@ -228,10 +228,12 @@ def check_storage(lib, params, stats, metric, dim):
         else:
             require(name == "hnswlib", f"unknown library {name}")
     built = ("M", "m", "connectivity", "max_degree", "R", "edges", "ef_construction", "ef_construct", "expansion_add",
-             "beam_width", "L_build", "epsilon_build", "overflow")  # fmt: skip
+             "beam_width", "L_build", "epsilon_build", "overflow", "partitions")  # fmt: skip
     for key in built:
         if key in params and key in stats:
             match(stats, **{key: params[key]})
+    if "alpha" in params and "alpha" in stats:  # DiskANN3 reports the float32 it holds
+        require(math.isclose(stats["alpha"], params["alpha"], rel_tol=1e-6), f"unexpected alpha: {stats['alpha']!r}")
     if name in ("qdrant", "lance"):  # these report the bottom layer itself
         match(stats, m0=2 * params["m"])
     off = (
