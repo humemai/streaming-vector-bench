@@ -689,7 +689,8 @@ impl Backend for Qdrant {
             "delete_note": "DeletePoints marks the point in every segment and searches skip it; the space comes back when bk_maintain (EdgeShard::optimize, and a flush at most every 5 s) vacuums a segment with more than 0.2 deleted and at least 1,000 points, or merges segments",
             // the library's code, qdrant-edge 0.10.0: `EdgeShard::update` applies a write under `segments.read()`, the shared side that a
             // search takes (src/edge/edge_shard/update.rs), and the lock that stops writes during maintenance is kept outside the segment
-            // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs)
+            // holder "to allow read access to segments" (src/shard/segment_holder/locked.rs). A search does wait on a write inside the library: an
+            // upsert or delete takes each segment's write lock in turn (src/shard/segment_holder/mod.rs), and a search reads under its read lock
             "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true, "poll_is_maintenance": true,
             "effort_name": "hnsw_ef of every segment; with rescore of tq8 or sq8 the whole beam is rescored (oversampling = ef / k)",

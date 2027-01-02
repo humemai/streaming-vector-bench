@@ -19,6 +19,12 @@
 //! Not used: the MemWAL write path (`dataset::mem_wal`). It buffers writes in memory tables, and the library has no built-in job that folds them back
 //! into the table and its index.
 //!
+//! Searches run beside writes ("search_beside_write"). The library says so itself: every write commits a new version and leaves the old ones in
+//! place, and the guide of the pinned release (docs/src/guide/read_and_write.md, "Cleanup old versions") says that readers of an older version "can
+//! continue reading it without interference from concurrent writers, providing snapshot isolation". A search takes a clone of the dataset and reads
+//! that version; a write commits on its own clone and puts it back when done, so no search waits for a write. A search does wait while `bk_maintain`
+//! removes the files of old versions (the adapter's `readers` lock, which keeps them from under a running search), and that wait is in its latency.
+//!
 //! The adapter adds no filter of its own: an id that the library returned after its delete would reach the driver.
 
 use std::path::Path;
@@ -77,8 +83,11 @@ pub struct Lance {
     dim: usize,
     cosine: bool,
     set: Settings,
-    /// The handle that writes and searches go through; `None` until the first row.
+    /// The dataset as of the last committed write; `None` until the first row. Locked only to clone it or to put a newer one back, never
+    /// across a commit, so a search never waits for a write.
     data: Mutex<Option<Dataset>>,
+    /// One at a time of the calls that replace `data`.
+    writer: Mutex<()>,
     /// Held shared by a search or stats call while it reads its snapshot, and alone by the removal of old versions' files.
     readers: RwLock<()>,
     pending: AtomicU64,
@@ -163,7 +172,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 fn lost_to_writers(e: &lance::Error) -> bool {
     matches!(
         e,
-        lance::Error::RetryableCommitConflict { .. } | lance::Error::TooMuchWriteContention { .. }
+        lance::Error::RetryableCommitConflict { .. } | lance::Error::TooMuchWriteContention { .. } | lance::Error::CommitConflict { .. }
     )
 }
 
@@ -188,6 +197,7 @@ impl Lance {
             cosine,
             set,
             data: Mutex::new(None),
+            writer: Mutex::new(()),
             readers: RwLock::new(()),
             pending: AtomicU64::new(0),
             maintains: AtomicU64::new(0),
@@ -199,6 +209,10 @@ impl Lance {
 
     fn data(&self) -> MutexGuard<'_, Option<Dataset>> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn writing(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Writes the first rows of an empty index: creates the dataset.
@@ -279,6 +293,7 @@ impl Backend for Lance {
             "vectors": "disk", "borrows_vectors": false,
             "native_update": true, "native_delete": true,
             "delete_note": "Dataset::delete writes a deletion file that searches mask; the space comes back when bk_maintain compacts a fragment with more than 10 percent deleted rows, updates the indexes and removes old versions",
+            "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": true,
             "effort_name": "ef of the HNSW search; with rescore also refine_factor = ef / k rounded down (at least 1), so k times that many candidates are rescored",
             "effort_grid": [10, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768], "effort_auto": false, "abi": 1, "cpu_features": cpu::cpu_features()
@@ -357,23 +372,28 @@ impl Backend for Lance {
 
     fn add(&self, id: u64, v: &[f32]) -> R<()> {
         let b = batch(self.dim, &[id], v).map_err(internal("batch"))?;
-        let mut data = self.data();
-        match data.as_mut() {
-            Some(ds) => self
-                .rt
-                .block_on(ds.append(reader(self.dim, vec![b]), None))
-                .map_err(internal("append"))?,
-            None => *data = Some(self.create(reader(self.dim, vec![b]))?),
-        }
+        let _writing = self.writing();
+        let current = self.data().clone();
+        let next = match current {
+            Some(mut ds) => {
+                self.rt
+                    .block_on(ds.append(reader(self.dim, vec![b]), None))
+                    .map_err(internal("append"))?;
+                ds
+            }
+            None => self.create(reader(self.dim, vec![b]))?,
+        };
+        *self.data() = Some(next);
         self.pending.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
     fn update(&self, id: u64, v: &[f32]) -> R<()> {
         let b = batch(self.dim, &[id], v).map_err(internal("batch"))?;
-        let mut data = self.data();
-        let ds = data
-            .as_mut()
+        let _writing = self.writing();
+        let ds = self
+            .data()
+            .clone()
             .ok_or((shim::E_STATE, "no rows".to_string()))?;
         let new = self.rt.block_on(async {
             let job = MergeInsertBuilder::try_new(Arc::new(ds.clone()), vec!["id".into()])?
@@ -383,20 +403,22 @@ impl Backend for Lance {
             job.execute_reader(reader(self.dim, vec![b])).await
         });
         let (new, _) = new.map_err(internal("merge_insert"))?;
-        *ds = new.as_ref().clone();
+        *self.data() = Some(new.as_ref().clone());
         self.pending.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
     fn remove(&self, id: u64) -> R<()> {
-        let mut data = self.data();
-        let ds = data
-            .as_mut()
+        let _writing = self.writing();
+        let mut ds = self
+            .data()
+            .clone()
             .ok_or((shim::E_STATE, "no rows".to_string()))?;
         let done = self
             .rt
             .block_on(ds.delete(&format!("id = {id}")))
             .map_err(internal("delete"))?;
+        *self.data() = Some(ds);
         if done.num_deleted_rows != 1 {
             return Err((
                 shim::E_INTERNAL,
@@ -487,10 +509,15 @@ impl Backend for Lance {
             ds.checkout_latest().await
         });
         result.map_err(internal("maintenance"))?;
-        if let Some(writer) = self.data().as_mut() {
-            self.rt
-                .block_on(writer.checkout_latest())
-                .map_err(internal("checkout_latest"))?;
+        {
+            let _writing = self.writing();
+            let current = self.data().clone();
+            if let Some(mut current) = current {
+                self.rt
+                    .block_on(current.checkout_latest())
+                    .map_err(internal("checkout_latest"))?;
+                *self.data() = Some(current);
+            }
         }
         {
             let _alone = self.readers.write().unwrap_or_else(|e| e.into_inner());

@@ -13,6 +13,7 @@
   "native_update": true,
   "native_delete": true,
   "delete_note": "deleteDocuments(Term id): a live-docs bit per segment, honoured by the vector search; the space comes back when a segment merge rewrites it (TieredMergePolicy deletesPctAllowed, params.deletes_pct_allowed, default 20)",
+  "search_beside_write": true,
   "filters": true,
   "add_before_build": true,
   "maintain": true,

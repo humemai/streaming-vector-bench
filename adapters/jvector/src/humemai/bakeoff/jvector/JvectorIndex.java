@@ -10,10 +10,15 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.IntStream;
 
@@ -41,7 +46,17 @@ import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 import io.github.jbellis.jvector.vector.types.VectorTypeSupport;
 
-/** One JVector index behind the bk_* interface. See the README of this folder for every choice. */
+/**
+ * One JVector index behind the bk_* interface. See the README of this folder for every choice.
+ *
+ * Searches run beside adds, deletes and cleanup() ("search_beside_write"). The library's own test at the pinned commit does exactly that:
+ * jvector-tests, TestConcurrentReadWriteDeletes, searches from several threads beside addGraphNode, markNodeDeleted and cleanup(), holding a lock only
+ * between the writes; each thread has its own GraphSearcher. MutablePQVectors calls itself threadsafe, and MutableASHVectors may score a vector once
+ * its addition happens-before, which the graph insert gives. Three things are the adapter's to do, and a search takes no lock for any of them:
+ * a GraphSearcher and an error text per thread; the removed ordinals are kept out of every later search, because cleanup() clears a node's deleted
+ * bit when it drops it (OnHeapGraphIndex.removeNode) and a search that already holds the node could then return it; and a removed vector is dropped
+ * only when every search that started before that cleanup() has ended.
+ */
 final class JvectorIndex {
     /** An error that carries a BK_E_* code. */
     static final class Bk extends Exception {
@@ -58,6 +73,25 @@ final class JvectorIndex {
         private volatile VectorFloat<?>[][] vecs = new VectorFloat<?>[0][];
         private volatile long[][] ids = new long[0][];
         volatile int count; // ordinals ever used
+        private volatile AtomicLongArray[] gone = new AtomicLongArray[0]; // removed ordinals, never cleared
+        volatile boolean anyRemoved;
+
+        void markRemoved(int ord) {
+            int p = ord >>> SHIFT;
+            if (p >= gone.length) {
+                AtomicLongArray[] g = Arrays.copyOf(gone, p + 1);
+                for (int i = gone.length; i <= p; i++) g[i] = new AtomicLongArray(PAGE / 64);
+                gone = g;
+            }
+            gone[p].getAndAccumulate((ord & (PAGE - 1)) >>> 6, 1L << (ord & 63), (a, b) -> a | b);
+            anyRemoved = true;
+        }
+
+        boolean removed(int ord) {
+            AtomicLongArray[] g = gone;
+            int p = ord >>> SHIFT;
+            return p < g.length && (g[p].get((ord & (PAGE - 1)) >>> 6) & (1L << (ord & 63))) != 0;
+        }
 
         void put(int ord, long id, VectorFloat<?> v) {
             int p = ord >>> SHIFT;
@@ -97,21 +131,38 @@ final class JvectorIndex {
     final HashMap<Long, Integer> live = new HashMap<>(); // id -> ordinal, for the error codes and the delete; never used to filter a result
 
     private GraphIndexBuilder builder;           // walks the float32 vectors until the codes are trained (pq, ash)
-    private GraphSearcher searcher;              // used by the driver thread only
     private MutableCompressedVectors<VectorFloat<?>> codes;
     private ProductQuantization pq;
     private AsymmetricHashing ash;
 
     /** Held by every write and by cleanup: JVector's cleanup must not overlap changes to the graph. Searches do not take it. */
     private final ReentrantLock writeLock = new ReentrantLock(true);
-    private int[] dead = new int[1024], toFree = new int[0]; // ordinals marked deleted since the last cleanup; removed by it, vector not yet dropped
+    private int[] dead = new int[1024]; // ordinals marked deleted since the last cleanup
     private volatile int deadCount;
+
+    /** The ordinals one cleanup() removed, whose vectors are dropped once no search that started before it still runs. */
+    private record Removed(long epoch, int[] ords) { }
+    private final ArrayDeque<Removed> toFree = new ArrayDeque<>(); // under writeLock
+    private final AtomicLong epoch = new AtomicLong(1);           // moves at the end of each cleanup()
+    /**
+     * What one running search has to itself: a GraphSearcher serves one thread at a time, and {@code since} is the epoch the search started in,
+     * Long.MAX_VALUE while it is idle. There are as many as searches have run at once. Kept here and not in a ThreadLocal: a searcher holds on
+     * to its filter, and so to this whole index.
+     */
+    private static final class Reader {
+        final AtomicLong since = new AtomicLong(Long.MAX_VALUE);
+        final GraphSearcher searcher;
+        Reader(GraphSearcher searcher) { this.searcher = searcher; }
+    }
+
+    private final ConcurrentLinkedQueue<Reader> readers = new ConcurrentLinkedQueue<>(); // all of them
+    private final ConcurrentLinkedQueue<Reader> idle = new ConcurrentLinkedQueue<>();
     private boolean changed; // writes since the last cleanup() (or a loaded graph): JVector wants a cleanup() before a save
 
-    String err = "";
     private boolean built;
     private int pendingRows;
-    private long adds, removes, searches, cleanups, cleanupNs, maxCleanupNs, cleanedNodes, buildNs;
+    private long adds, removes, cleanups, cleanupNs, maxCleanupNs, cleanedNodes, buildNs;
+    private final LongAdder searches = new LongAdder();
 
     static String str(Map<String, Object> p, String k, String dflt) { Object v = p.get(k); return v == null ? dflt : v.toString(); }
     static double num(Map<String, Object> p, String k, double dflt) {
@@ -153,7 +204,8 @@ final class JvectorIndex {
     private void open(BuildScoreProvider bsp) {
         builder = GraphIndexBuilder.builder(bsp, dim, m).withBeamWidth(beam).withNeighborOverflow(overflow).withAlpha(alpha)
                 .withSimdExecutor(pool).withParallelExecutor(pool).build();
-        searcher = new GraphSearcher(builder.getGraph());
+        readers.clear(); // their searchers belong to the graph before
+        idle.clear();
     }
 
     /** The code store and the builder over it, once the quantizer exists. */
@@ -243,10 +295,12 @@ final class JvectorIndex {
         buildNs = System.nanoTime() - buildNs;
     }
 
-    /** Drops the vectors of the nodes that the last cleanup removed. On the driver thread, so no search is running. */
+    /** Drops the vectors of removed nodes that no running search can still reach. Under writeLock. */
     private void freeRemoved() {
-        for (int o : toFree) store.free(o);
-        toFree = new int[0];
+        if (toFree.isEmpty()) return;
+        long oldest = Long.MAX_VALUE;
+        for (Reader r : readers) oldest = Math.min(oldest, r.since.get());
+        while (!toFree.isEmpty() && toFree.peekFirst().epoch() <= oldest) for (int o : toFree.pollFirst().ords()) store.free(o);
     }
 
     void add(long id, ByteBuffer b) throws Exception {
@@ -272,6 +326,7 @@ final class JvectorIndex {
             freeRemoved();
             Integer ord = live.remove(id);
             if (ord == null) throw new Bk(-2, "id " + id + " is not live");
+            store.markRemoved(ord);
             builder.markNodeDeleted(ord);
             changed = true;
             if (deadCount == dead.length) dead = Arrays.copyOf(dead, dead.length * 2);
@@ -289,29 +344,45 @@ final class JvectorIndex {
         int rerankK = (int) Math.min(Math.max(Math.ceil(effort), k), 1 << 20);
         OnHeapGraphIndex g = (OnHeapGraphIndex) builder.getGraph();
         if (g.size(0) == 0) return 0;
-        searcher.setView(g.getView());
-        SearchResult r;
-        try {
-            SearchScoreProvider ssp;
-            if (codes == null) ssp = DefaultSearchScoreProvider.exact(qv, sim, store);
-            else {
-                ScoreFunction.ExactScoreFunction rerank = node -> sim.compare(qv, store.getVector(node));
-                ssp = new DefaultSearchScoreProvider(codes.precomputedScoreFunctionFor(qv, sim), rerank);
-            }
-            r = searcher.search(ssp, k, rerankK, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Bits.ALL);
-        } finally { searcher.endSearch(); }
-        outIds.order(ByteOrder.nativeOrder());
-        outDist.order(ByteOrder.nativeOrder());
-        int n = 0;
-        for (SearchResult.NodeScore ns : r.getNodes()) {
-            // JVector's scores: 1 / (1 + d^2) for EUCLIDEAN, (1 + cos) / 2 for COSINE
-            float dist = metric == 0 ? (float) Math.max(0.0, 1.0 / ns.score - 1.0) : (float) Math.max(0.0, 2.0 - 2.0 * ns.score);
-            outIds.putLong(n * 8, store.id(ns.node));
-            outDist.putFloat(n * 4, dist);
-            n++;
+        Reader mine = idle.poll();
+        if (mine == null) {
+            mine = new Reader(new GraphSearcher(g));
+            readers.add(mine);
         }
-        searches++;
-        return n;
+        GraphSearcher searcher = mine.searcher;
+        mine.since.set(epoch.get()); // before the first read of the graph
+        try {
+            searcher.setView(g.getView());
+            SearchResult r;
+            try {
+                SearchScoreProvider ssp;
+                if (codes == null) ssp = DefaultSearchScoreProvider.exact(qv, sim, store);
+                else {
+                    ScoreFunction.ExactScoreFunction rerank = node -> sim.compare(qv, store.getVector(node));
+                    ssp = new DefaultSearchScoreProvider(codes.precomputedScoreFunctionFor(qv, sim), rerank);
+                }
+                Bits accept = store.anyRemoved ? ord -> !store.removed(ord) : Bits.ALL;
+                r = searcher.search(ssp, k, rerankK, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, accept);
+            } finally { searcher.endSearch(); }
+            outIds.order(ByteOrder.nativeOrder());
+            outDist.order(ByteOrder.nativeOrder());
+            int n = 0;
+            for (SearchResult.NodeScore ns : r.getNodes()) {
+                // removed while this search ran. An update is a removal and then a new ordinal, so this also keeps its id from being reported twice
+                if (store.anyRemoved && store.removed(ns.node)) continue;
+                long id = store.id(ns.node);
+                // JVector's scores: 1 / (1 + d^2) for EUCLIDEAN, (1 + cos) / 2 for COSINE
+                float dist = metric == 0 ? (float) Math.max(0.0, 1.0 / ns.score - 1.0) : (float) Math.max(0.0, 2.0 - 2.0 * ns.score);
+                outIds.putLong(n * 8, id);
+                outDist.putFloat(n * 4, dist);
+                n++;
+            }
+            searches.increment();
+            return n;
+        } finally {
+            mine.since.set(Long.MAX_VALUE);
+            idle.add(mine);
+        }
     }
 
     // ---- maintenance, stats, save, load, close ----
@@ -325,9 +396,8 @@ final class JvectorIndex {
             builder.cleanup();
             long dt = System.nanoTime() - t0;
             cleanups++; cleanupNs += dt; maxCleanupNs = Math.max(maxCleanupNs, dt); cleanedNodes += n;
-            int[] f = Arrays.copyOf(toFree, toFree.length + n);
-            System.arraycopy(dead, 0, f, toFree.length, n);
-            toFree = f;
+            // the epoch moves after the nodes are out of the graph: a search that starts from here on cannot reach them
+            if (n > 0) toFree.add(new Removed(epoch.incrementAndGet(), Arrays.copyOf(dead, n)));
             deadCount = 0;
             changed = false;
         } finally { writeLock.unlock(); }
@@ -338,6 +408,10 @@ final class JvectorIndex {
      * params.cleanup_deleted_pct (0: never). Writes wait for it; searches run beside it, as JVector's TestConcurrentReadWriteDeletes does.
      */
     int maintain() {
+        // a search that outlasted the last write left its vectors retired: drop them here too, or read-only traffic would keep them
+        if (writeLock.tryLock()) {
+            try { freeRemoved(); } finally { writeLock.unlock(); }
+        }
         int d = deadCount;
         if (cleanupPct <= 0 || d == 0 || d * 100.0 < cleanupPct * builder.getGraph().size(0)) return 0;
         cleanup();
@@ -373,7 +447,7 @@ final class JvectorIndex {
          .append(",\"cleanup_max_ms\":").append(maxCleanupNs / 1_000_000).append(",\"cleaned_nodes\":").append(cleanedNodes);
         b.append(",\"warmup_ms\":").append(BkJvector.warmupMs).append(",\"warmup_error\":\"").append(BkJvector.warmupError).append('"')
          .append(",\"build_s\":").append(buildNs / 1e9).append(",\"adds\":").append(adds).append(",\"removes\":").append(removes)
-         .append(",\"searches\":").append(searches).append(",\"build_threads\":").append(threads).append(",\"search_threads\":1}");
+         .append(",\"searches\":").append(searches.sum()).append(",\"build_threads\":").append(threads).append(",\"search_threads\":1}");
         return b.toString();
     }
 
@@ -477,8 +551,9 @@ final class JvectorIndex {
     }
 
     void close() {
-        try { if (searcher != null) searcher.close(); } catch (Throwable ignored) { }
         try { if (builder != null) builder.close(); } catch (Throwable ignored) { }
+        readers.clear();
+        idle.clear();
         pool.shutdown();
     }
 }

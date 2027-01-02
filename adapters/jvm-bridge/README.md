@@ -23,7 +23,7 @@ One file, `bridge.c`, exports the whole `bk_*` interface of [`../../include/bake
 
 | Method | Returns |
 | --- | --- |
-| `String lastError(long h)` | the text of the last error of that handle |
+| `String lastError(long h)` | the text of the calling thread's last failed call (a search and a write may fail at the same time) |
 | `int open(int dim, int metric, String params, int threads, long[] out, String[] err)` | `BK_OK` with the handle in `out[0]`, or a negative code with the text in `err[0]` |
 | `int load(String path, int dim, int metric, String params, int threads, long[] out, String[] err)` | the same, from what `save` wrote |
 | `int buildBegin(long h, long n)`, `int buildChunk(long h, int count, ByteBuffer ids, ByteBuffer vectors)`, `int buildEnd(long h)` | `BK_OK` or a negative code; `buildBegin` gives `BK_E_STATE` on a non-empty index |

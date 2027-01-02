@@ -17,14 +17,17 @@ public final class BkJvector {
 
     private BkJvector() { }
 
-    private static int fail(JvectorIndex ix, Throwable t) {
-        if (t instanceof JvectorIndex.Bk b) { ix.err = b.getMessage(); return b.code; }
-        if (t instanceof IllegalArgumentException) { ix.err = String.valueOf(t.getMessage()); return -1; }
-        ix.err = t.toString();
+    /** The text of this thread's last failed call: a search and a write may fail at the same time. The bridge reads it on the same thread. */
+    private static final ThreadLocal<String> ERR = ThreadLocal.withInitial(() -> "");
+
+    private static int fail(Throwable t) {
+        if (t instanceof JvectorIndex.Bk b) { ERR.set(b.getMessage()); return b.code; }
+        if (t instanceof IllegalArgumentException) { ERR.set(String.valueOf(t.getMessage())); return -1; }
+        ERR.set(t.toString());
         return -8;
     }
 
-    public static String lastError(long h) { JvectorIndex ix = TABLE.get(h); return ix == null ? "" : ix.err; }
+    public static String lastError(long h) { return ERR.get(); }
 
     private static int make(String path, int dim, int metric, String params, int threads, long[] out, String[] err) {
         try {
@@ -97,8 +100,8 @@ public final class BkJvector {
 
     private static int on(long h, Call c) {
         JvectorIndex ix = TABLE.get(h);
-        if (ix == null) return -5;
-        try { return c.run(ix); } catch (Throwable t) { return fail(ix, t); }
+        if (ix == null) { ERR.set("no such handle"); return -5; }
+        try { return c.run(ix); } catch (Throwable t) { return fail(t); }
     }
 
     public static int buildBegin(long h, long n) { return on(h, ix -> { ix.beginBuild(n); return 0; }); }

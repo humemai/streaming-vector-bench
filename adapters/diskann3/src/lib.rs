@@ -533,8 +533,10 @@ pub extern "C" fn bk_capabilities() -> *const c_char {
             "vectors": "ram", "borrows_vectors": false,
             "native_update": false, "native_delete": true,
             "delete_note": "Write::delete: the library's in-place two-hop repair with 3 replacements, the slot is retired at once and reusable after an epoch advance (bk_maintain = Index::try_reclaim); edges into a deleted slot that the repair did not reach stay (diskann-inmem has no public consolidation sweep); capacity is fixed at open",
-            // the library's own words at the pinned commit, diskann-inmem/src/epoch.rs: epoch-based reclamation implements "read-heavy algorithms
-            // with a moderate level of concurrent writes", and "Many threads can use this interface concurrently" (read_guard and write_guard)
+            // the library's own words at the pinned commit, diskann-inmem/src/index/mod.rs: every read and write holds an epoch guard, and what a
+            // delete retires is reclaimed only "when it is guaranteed that no thread is trying to access the retired data". The same file says
+            // that inserts and deletes are not yet protected against each other on one id (a search is neither, and the stream has one writer).
+            // A search takes the library's short per-node and id-map read locks, so it can wait for a writer on those.
             "search_beside_write": true,
             "filters": true, "add_before_build": true, "maintain": true, "maintain_concurrent": true, "persist": false,
             "effort_name": "search_L (Knn::new(L, beam=1); at least k)",
