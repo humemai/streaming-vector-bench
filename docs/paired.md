@@ -181,11 +181,11 @@ prepare_kit paired/sift/1m/kit HEAD kit/settings.tsv
 
 ### Check recall without scoring
 
-`tuner/target/release/streaming-bench run --calibrate-only 1 --target 0.955` stops after the effort sweep, with the build's recall and the effort it would use. These runs and smoke runs never count as scored attempts.
+First run `OUT=build`, `OUT=data`, `OUT=truth-1m`, and `OUT=smoke` with `bash <kit>/run_ab.sh` (use `truth-100k` at 100K). Then run `tuner/target/release/streaming-bench run` with the arguments of a growth run (adapter, parameters, effort grid, data, and truth files), plus `--calibrate-only 1 --target 0.955`. It stops after the effort sweep, with the build's recall and the effort it would use. These runs and smoke runs never count as scored attempts.
 
 ### Run and report
 
-Repeat the build, data, truth, and smoke steps with the selected settings. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
+Run the build, data, truth, and smoke steps above if this kit has not had them. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
 
 ```bash
 measure() {
