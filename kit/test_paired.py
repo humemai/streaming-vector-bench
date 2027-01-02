@@ -134,3 +134,16 @@ def test_check_reads_back_partitions_and_alpha():
         paired.check(row, lib)
         with pytest.raises(ValueError):
             paired.check(row | {"adapter_stats_end": stats | {key: bad}}, lib)
+
+
+def test_check_refuses_a_record_without_the_reported_build_values():
+    for name, keys in paired.REPORTS.items():
+        for key in keys:
+            row, lib = record(name)
+            stats = dict(
+                row["adapter_stats_load"], m0=32, rescore=False, rerank_f16=False, format="hnsw", encoding="FLOAT32"
+            )
+            del stats[key]
+            row["adapter_stats_load"] = row["adapter_stats_end"] = stats
+            with pytest.raises(ValueError):
+                paired.check(row, lib)

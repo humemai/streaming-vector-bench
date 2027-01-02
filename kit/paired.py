@@ -175,6 +175,22 @@ def build(folder, lib, size, mix, metric, env):
     return commit, *hashes
 
 
+# The build values each adapter's statistics hold. FAISS reports neither M nor ef_construction; ScaNN's partitions are matched above.
+REPORTS = {
+    "diskann3": ("R", "max_degree", "L_build", "alpha"),
+    "hnswlib": ("M", "ef_construction"),
+    "jvector": ("M", "ef_construction", "overflow"),
+    "lance": ("m", "ef_construction", "partitions"),
+    "lucene": ("M", "beam_width"),
+    "ngt": ("edges", "epsilon_build"),
+    "qdrant": ("m", "ef_construct"),
+    "svs": ("R", "L_build"),
+    "usearch": ("connectivity", "expansion_add"),
+    "vsag": ("max_degree", "ef_construction"),
+    "zvec": ("M", "ef_construction"),
+}
+
+
 def check_storage(lib, params, stats, metric, dim):
     """32-bit vectors and index, no rescoring, and the build values the library reports are the ones asked for."""
     name = lib.adapter  # a label is free to differ from its adapter
@@ -227,6 +243,8 @@ def check_storage(lib, params, stats, metric, dim):
             match(params, quantize="none")
         else:
             require(name == "hnswlib", f"unknown library {name}")
+    for key in REPORTS.get(name, ()):  # a record without them proves nothing about what was built
+        require(key in stats, f"the adapter's record has no {key}")
     built = ("M", "m", "connectivity", "max_degree", "R", "edges", "ef_construction", "ef_construct", "expansion_add",
              "beam_width", "L_build", "epsilon_build", "overflow", "partitions")  # fmt: skip
     for key in built:
