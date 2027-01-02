@@ -174,7 +174,13 @@ timed() { # line library mix n ops pool truth span : a counted run
             [[ -z "${_JAVA_OPTIONS:-}" && -z "${JAVA_TOOL_OPTIONS:-}" && -z "${JDK_JAVA_OPTIONS:-}" ]] ||
                 refuse "unset _JAVA_OPTIONS, JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS before timing Java" 4
             local heap_opts="BK_${ADAPTER[$l]^^}_JVM_OPTS"
-            [[ -n "${!heap_opts:-}" || "${PARAMS[$l]}" == *heap_mb* ]] || refuse "set $heap_opts: the settings of $l carry no Java heap" 4 ;;
+            if [ "${KIT_MATCHED:-0}" = 1 ]; then # paired.py accepts only these, and a counted run is not repeated
+                local heap=2g
+                [ "$SIZE" != 1m ] || heap=12g
+                [ "${!heap_opts:-}" = "-Xmx$heap -XX:ActiveProcessorCount=2 -XX:+UseG1GC" ] || refuse "set $heap_opts to the paired study's options of $SIZE" 4
+            else
+                [[ "${!heap_opts:-}" == *-Xmx* || "${PARAMS[$l]}" == *heap_mb* ]] || refuse "set $heap_opts with -Xmx: the settings of $l carry no Java heap" 4
+            fi ;;
     esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
     [[ "$SEARCH_P99_LIMIT_US" =~ ^(0|[1-9][0-9]*)$ ]] || refuse "config.env: bad SEARCH_P99_LIMIT_US" 2
