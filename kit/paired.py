@@ -566,6 +566,8 @@ def static_reading(row, failed, at_limit=False):
         return ()
     if not isinstance(stats, dict):
         row = row | {"adapter_stats_load": {}}
+    elif "borrowed_bytes" in stats:  # it goes into the start memory
+        count(stats["borrowed_bytes"], "borrowed bytes")
     initial = row["checkpoints"][0]
     count(row["mem"]["library_start_trimmed"]["total_kib"], "start memory")
     p50, p99 = (number(initial[f"idle_{k}_us"], f"initial {k}") for k in ("p50", "p99"))

@@ -907,6 +907,8 @@ def test_a_failed_java_run_without_statistics_can_still_be_reported():
     ]
     assert paired.static_reading(row, True) == (1.0, 2.0, 0.9, 2.0)
     assert paired.static_reading(row | {"vectors_borrowed": True}, True) == ()
+    with pytest.raises(ValueError, match="invalid borrowed bytes"):
+        paired.static_reading(row | {"adapter_stats_load": {"borrowed_bytes": -1}}, True)
 
 
 @pytest.mark.parametrize(
