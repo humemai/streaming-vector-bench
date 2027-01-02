@@ -180,6 +180,8 @@ timed() { # line library mix n ops pool truth span : a counted run
                 [ "${!heap_opts:-}" = "-Xmx$heap -XX:ActiveProcessorCount=2 -XX:+UseG1GC" ] || refuse "set $heap_opts to the paired study's options of $SIZE" 4
             else
                 [[ "${!heap_opts:-}" == *-Xmx* || "${PARAMS[$l]}" == *heap_mb* ]] || refuse "set $heap_opts with -Xmx: the settings of $l carry no Java heap" 4
+                # the heap then comes from outside the settings: runs with other options are other runs
+                line+=" jvm_options $(printf '%s' "${!heap_opts:-}" | sha256sum | cut -c1-8)"
             fi ;;
     esac
     [ "$mix" != write ] || from=(--first-row "$NEW_START") # the aging pool starts at its own row 0
