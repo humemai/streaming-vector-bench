@@ -949,6 +949,7 @@ def test_a_failed_java_run_without_statistics_can_still_be_reported():
         {"kind": "core"},
         {"seed": 4},
         {"rep": 2},
+        {"thread_mode": "two"},
         {"mix": "window"},
         {"checkpoints": []},
         {

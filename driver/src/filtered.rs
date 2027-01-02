@@ -27,7 +27,7 @@ use vector_stream::score::{Lat, choose_effort, meets_limits, pct};
 
 /// Efforts tried after an adapter's own grid, the same for every library: a selective filter can need a much wider search than an
 /// unfiltered one, and what that costs shows as latency. The steps are as fine as those of the adapters' grids, which end between 640 and 2048,
-/// so that a library whose grid ends early is not sent to a much larger effort than it needs. `run` and `beside` keep the adapter's grid.
+/// so that a library whose grid ends early is not sent to a much larger effort than it needs. `run` keeps the adapter's grid.
 const WIDE_EFFORTS: [f64; 9] = [
     1024.0, 1536.0, 2048.0, 3072.0, 4096.0, 6144.0, 8192.0, 12288.0, 16384.0,
 ];

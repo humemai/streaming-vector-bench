@@ -1,5 +1,5 @@
 //! An adapter that returns deleted rows, or loses new ones, when a search runs beside the write (tests/broken_adapter.c) must be caught by
-//! `conformance` and counted by `beside`, as must one that returns another user's row from a
+//! `conformance` and counted by `run --two-threads 1`, as must one that returns another user's row from a
 //! filtered search (`conformance` and `filtered`). Needs a C compiler (`CC`, default `cc`).
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -82,8 +82,8 @@ fn conformance_catches_what_only_shows_beside_writes() {
 }
 
 #[test]
-fn beside_counts_what_a_broken_adapter_returns_and_loses() {
-    let d = dir("broken-beside");
+fn two_threads_count_what_a_broken_adapter_returns_and_loses() {
+    let d = dir("broken-two");
     let so = adapter(&d);
     let p = |n: &str| d.join(n).to_str().unwrap().to_string();
     let (pool, queries, truth) = (p("pool.bin"), p("queries.bin"), p("truth.bin"));
@@ -129,7 +129,7 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
         let out = streaming_bench(
             &[
                 &[
-                    "beside",
+                    "run",
                     "--adapter",
                     &so,
                     "--pool",
@@ -148,6 +148,8 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
                     "2000",
                     "--effort",
                     "1",
+                    "--two-threads",
+                    "1",
                 ],
                 &stream[..],
             ]
@@ -164,40 +166,28 @@ fn beside_counts_what_a_broken_adapter_returns_and_loses() {
     assert_eq!(sound["violations_deleted_returned"], 0);
     assert_eq!(sound["probe_not_found"], 0);
     assert_eq!(sound["recall_min"], 1.0);
-    assert_eq!(sound["lock"], "none");
-    assert_eq!(sound["checkpoints"].as_array().unwrap().len(), 11);
-    assert!(sound["search_beside"]["n"].as_u64().unwrap() > 0);
+    assert_eq!(sound["thread_mode"], "two");
+    assert_eq!(sound["locked"], false);
+    assert_eq!(sound["ops_done"], 2000);
     let n = |v: &serde_json::Value| v["n"].as_u64().unwrap();
-    assert_eq!(
-        n(&sound["search_beside"]) + n(&sound["search_beside_tail"]),
-        n(&sound["search_quiet"])
-    );
-    // writes that take longer than their schedule: the searches end first, and the writes go on by themselves
+    assert_eq!(n(&sound["search"]) + n(&sound["write"]), 2000);
+    let p = |v: &serde_json::Value, k: &str| v[k].as_u64().unwrap();
+    // writes that take longer than their schedule: only the writes fall behind
     let slow = run("slow_writes");
-    let share = |v: &serde_json::Value, side: &str| v["overlap"][side].as_f64().unwrap();
-    assert!(share(&slow, "write") < 0.6, "{}", slow["overlap"]);
-    assert!(share(&slow, "search") > 0.9, "{}", slow["overlap"]);
-    assert_eq!(
-        n(&slow["write_beside"]["all"])
-            + n(&slow["write_beside_tail"]["all"])
-            + n(&slow["write_alone"]["all"]),
-        slow["writes_done"].as_u64().unwrap()
-    );
-    // writes that hold the adapter's lock: the searches queue up behind them, many start only when the writes are over. They were due
-    // while the writes ran, so they count, and their wait shows
-    let queued = run("locking_writes");
-    assert_eq!(
-        n(&queued["search_beside"]),
-        n(&queued["search_quiet"]),
-        "{}",
-        queued["overlap"]
-    );
-    assert_eq!(n(&queued["search_beside_tail"]), 0);
-    let p99 = |v: &serde_json::Value| v["sched_p99_us"].as_u64().unwrap();
+    assert_eq!(slow["ops_done"], 2000);
     assert!(
-        p99(&queued["search_beside"]) > 100_000,
+        p(&slow["write"], "sched_p99_us") > 1_000_000,
         "{}",
-        queued["search_beside"]
+        slow["write"]
+    );
+    assert!(p(&slow["search"], "p50_us") < 3_900, "{}", slow["search"]);
+    // writes that hold the adapter's own lock: the searches wait for them, and the wait shows in their latency
+    let queued = run("locking_writes");
+    assert!(
+        p(&queued["search"], "p50_us") > p(&slow["search"], "p50_us") + 1_000,
+        "{} {}",
+        queued["search"],
+        slow["search"]
     );
     assert!(
         run("deleted")["violations_deleted_returned"]

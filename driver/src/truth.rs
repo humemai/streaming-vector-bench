@@ -1,6 +1,6 @@
 //! What a run streams (the operations, the rows of the pool file it may read, the queries it scores and tunes on) and the truth file that
-//! `gen` writes for it: a header that says all of this, then the exact answers. `run` and `beside` build the same header from their own
-//! arguments and refuse a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
+//! `gen` writes for it: a header that says all of this, then the exact answers. `run` builds the same header from its own
+//! arguments and refuses a file whose header differs, so that answers of another stream, pool, or query range cannot be scored against.
 use crate::Args;
 use serde_json::{Value, json};
 use std::collections::HashMap;

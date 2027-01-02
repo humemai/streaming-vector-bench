@@ -308,6 +308,154 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
 
 /// `--static-only 1` ends after the static test, with what identifies the reading; a full run has the same static test and the memory
 /// it starts the stream with.
+/// `--two-threads 1` sends the same operations: every add, update, delete and search of the stream, with the same answers at every
+/// checkpoint. The fake adapter does not say that it may search beside a write, so it runs behind the driver's lock.
+#[test]
+fn two_threads_run_the_same_stream_and_stop_on_a_write_limit() {
+    use vector_stream::score::pct_index;
+
+    for mix in ["growth", "window"] {
+        let d = dir(&format!("two-{mix}"));
+        let so = compile(&d, &["-DBORROWS"]);
+        let p = |x: &str| d.join(x).to_str().unwrap().to_string();
+        let (pool, q, truth, out) = (p("pool.bin"), p("q.bin"), p("truth.bin"), p("out.jsonl"));
+        let size = [
+            "--n",
+            "100",
+            "--ops",
+            "1000",
+            "--seed",
+            "3",
+            "--settle-ops",
+            "30",
+        ];
+        if mix == "window" {
+            let source = p("src.bin");
+            vectors(Path::new(&source), 1100, 1);
+            let aging = [
+                "aging-pool",
+                "--pool",
+                &source,
+                "--out",
+                &pool,
+                "--mix",
+                mix,
+            ];
+            streaming_bench(&[&aging[..], &size[..]].concat());
+        } else {
+            vectors(Path::new(&pool), 1100, 1);
+        }
+        vectors(Path::new(&q), 5000, 2);
+        let same = [
+            &["--pool", &pool, "--queries", &q, "--mix", mix],
+            &size[..],
+            &["--scored-queries", "50", "--tune-queries", "10"],
+        ]
+        .concat();
+        streaming_bench(&[&["gen"], &same[..], &["--out", &truth]].concat());
+        let run = |extra: &[&str]| {
+            let work = d.to_str().unwrap();
+            streaming_bench(
+                &[
+                    &["run"],
+                    &same[..],
+                    &["--truth", &truth, "--adapter", &so, "--work", work],
+                    &["--out", &out, "--effort-grid", "10"],
+                    extra,
+                ]
+                .concat(),
+            );
+            let lines = std::fs::read_to_string(&out).unwrap();
+            serde_json::from_str::<Value>(lines.lines().last().unwrap()).unwrap()
+        };
+        let checkpoints = |r: &Value| -> Vec<(u64, u64, f64)> {
+            r["checkpoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    (
+                        c["op"].as_u64().unwrap(),
+                        c["live"].as_u64().unwrap(),
+                        f(&c["recall"]),
+                    )
+                })
+                .collect()
+        };
+        let n = |r: &Value, class: &str| r[class]["n"].as_u64().unwrap();
+
+        // writes that cost 3 ms at 500 operations per second overrun their 2 ms, so searches come due while a write holds the lock
+        let paced = ["--rate", "500", "--params", r#"{"write_us":3000}"#];
+        let one = run(&paced);
+        let two = run(&[&paced[..], &["--two-threads", "1"]].concat());
+        assert_eq!(one["thread_mode"], "one-at-a-time");
+        assert_eq!(one["locked"], false);
+        assert_eq!(two["thread_mode"], "two");
+        assert_eq!(two["locked"], true);
+        for class in ["search", "add", "update", "delete", "write"] {
+            assert_eq!(n(&one, class), n(&two, class), "{mix} {class}");
+        }
+        assert_eq!(checkpoints(&one), checkpoints(&two), "{mix}");
+        for r in [&one, &two] {
+            assert_eq!(r["ops_done"], 1000);
+            assert_eq!(r["aborted_at_op"], 0);
+            assert_eq!(r["violations_deleted_returned"], 0);
+            assert_eq!(r["probe_checked"], one["probe_checked"]);
+        }
+        // a search that waited for the lock has that wait in its latency
+        assert_eq!(one["search"]["wait_max_us"], 0);
+        assert!(
+            two["search"]["wait_max_us"].as_u64().unwrap() > 100,
+            "{}",
+            two["search"]
+        );
+        assert!(two["search"]["sched_max_us"].as_u64() >= two["search"]["wait_max_us"].as_u64());
+        if mix == "window" {
+            assert_eq!(two["aging"]["burst"]["deletes"], 10);
+            assert!(two["aging"]["fresh_control"].is_object());
+        }
+
+        // every write over the limit: the run stops as soon as the final p99 cannot meet it, with either thread count
+        let planned = n(&one, "write") as usize;
+        let allowed = planned - 1 - pct_index(planned, 0.99);
+        for threads in ["0", "1"] {
+            let r = run(&[
+                "--rate",
+                "0",
+                "--two-threads",
+                threads,
+                "--write-p99-limit-us",
+                "2000",
+                "--params",
+                r#"{"write_us":3000}"#,
+            ]);
+            assert_eq!(r["planned_writes"], planned);
+            assert_eq!(r["write_p99_stopped"], true);
+            assert_eq!(n(&r, "write"), allowed as u64 + 1);
+            assert_eq!(r["aborted_at_op"], r["ops_done"]);
+            assert!(r["ops_done"].as_u64().unwrap() < 1000);
+            assert_eq!(r["meets_limits"], false);
+            assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
+            assert!(r.get("p99_stopped").is_none());
+        }
+
+        // and a search over its limit stops both threads
+        let r = run(&[
+            "--rate",
+            "500",
+            "--two-threads",
+            "1",
+            "--search-p99-limit-us",
+            "100000",
+            "--params",
+            r#"{"written_search_us":105000}"#,
+        ]);
+        assert_eq!(r["p99_stopped"], true);
+        assert!(r["ops_done"].as_u64().unwrap() < 1000);
+        assert_eq!(r["meets_limits"], false);
+    }
+}
+
 #[test]
 fn static_only_stops_before_the_stream() {
     let d = dir("static-only");

@@ -2,20 +2,20 @@
 //!   gen          the exact answers of the stream
 //!   aging-pool   the pool file for aging (default) or window (arrival order and updated vectors)
 //!   run          one adapter, one stream, one result line
-//!   beside       searches at the same time as writes, and the same searches with the writes stopped
 //!   filtered     the stream with every search limited to the rows of one user (`gen --layout` first)
 //!   conformance  what an adapter must pass before it may be measured
 //!   caps         print the capabilities of an adapter
 //! Options are `--key value`. See README.md.
 #![recursion_limit = "512"]
-mod beside;
 mod callstats;
 mod conformance;
 mod driver;
 mod ffi;
 mod filtered;
+mod gate;
 mod maint;
 mod memstat;
+mod searcher;
 mod truth;
 
 use vector_stream::Res;
@@ -115,7 +115,7 @@ fn gen_cmd(a: &Args) -> Res<()> {
 fn main() {
     let v: Vec<String> = std::env::args().collect();
     if v.len() < 2 {
-        die("usage: streaming-bench gen|run|beside|filtered|conformance|caps --key value ...");
+        die("usage: streaming-bench gen|run|filtered|conformance|caps --key value ...");
     }
     if !v.len().is_multiple_of(2) {
         die("every --key needs a value");
@@ -144,7 +144,6 @@ fn main() {
         "gen" => gen_cmd(&a),
         "aging-pool" => aging_pool_cmd(&a),
         "run" => driver::run_cmd(&a),
-        "beside" => beside::beside_cmd(&a),
         "filtered" => filtered::filtered_cmd(&a),
         "conformance" => conformance::conformance_cmd(&a),
         "caps" => ffi::Adapter::load(&a.req("adapter"))

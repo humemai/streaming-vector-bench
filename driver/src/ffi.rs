@@ -325,7 +325,7 @@ pub struct Index {
     pub dim: usize,
 }
 // SAFETY: bakeoff.h: calls on one handle are serialized by the driver, except what the capabilities allow: bk_maintain on a second thread
-// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `beside::Gate` serializes)
+// ("maintain_concurrent") and bk_search beside a write and beside another search ("search_beside_write"; else `gate::Gate` serializes)
 unsafe impl Send for Index {}
 unsafe impl Sync for Index {}
 

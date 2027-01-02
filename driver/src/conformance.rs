@@ -1,9 +1,9 @@
 //! `conformance`: what every adapter must pass before it may be measured. Small, synthetic, self-contained (no data files): 32-d random
 //! vectors of unequal length, for cosine and L2 where the adapter supports them. Each test prints RUN before it starts, so a crash shows where.
 use crate::Args;
-use crate::beside::Gate;
 use crate::driver::metric_code;
 use crate::ffi::{self, Adapter, Index};
+use crate::gate::Gate;
 use std::collections::HashSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -903,7 +903,7 @@ fn t_filtered(r: &Run) -> T {
     Ok(())
 }
 
-/// One thread writes while another searches, under the lock that `beside` would hold (none for an adapter that claims
+/// One thread writes while another searches, under the lock that `run --two-threads 1` would hold (none for an adapter that claims
 /// "search_beside_write"). Where there is that lock, the searcher waits a moment after it gave it up, so that the writer gets it. A row must be
 /// found by a search that starts after its add returned, and a row must not come back to a search that starts after its delete returned. The searcher
 /// asks for the deleted rows' own vectors, so a row that lingers is the nearest hit.
