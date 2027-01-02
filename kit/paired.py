@@ -837,6 +837,8 @@ def report(libs, runs, excluded, dataset, sizes=SIZES):
                 values = list(zip(*(runs[label].values for label in group)))
                 values[0] = [reading[1] for reading in static_readings(runs, lib, size, mix)]  # initial p99
                 cells = [cell(v, d) for v, d in zip(values, (3, 3, 3, 4, 4, 4, 1, 1, 1, 2, 4))]
+                if len(values[0]) < len(group):  # a static reading was not accepted: `next` still asks for it
+                    cells[0] += f", {len(values[0])} of {len(group)} readings"
                 tables["reference" in spec.flags].append([lib, size, summary.NAMES[mix], *cells])
     for reference, title in ((False, "Libraries"), (True, "Scan reference")):
         print(f"## {title}\n")

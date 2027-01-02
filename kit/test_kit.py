@@ -892,6 +892,15 @@ def test_the_static_reading_of_a_full_run_is_held_to_the_same_rules(tmp_path, st
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert "a-100k-write-s1" not in list(paired.schedule(study, runs))
     assert [reading[1] for reading in paired.static_readings(runs, "a", "100k", "write")] == [1.0, 2.0, 3.0]
+    # a table that has all its timed runs but not all three static readings says how many its p99 holds
+    for rep in (1, 2, 3):
+        paired_run(tmp_path, study["a"], "aging", rep)
+    (tmp_path / "a-100k-write-s1" / "RAN").unlink()
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    capsys.readouterr()
+    paired.report(study, runs, excluded, "cohere")
+    assert "2 of 3 readings" in plain(capsys.readouterr().out)
+    (tmp_path / "a-100k-write-s1" / "RAN").write_text("result\n")
     first["idle_over_2ms_with_major_fault"] = 0
     first["idle_throttled_ms"] = 5001  # of 100 s: over the heat rule, and again only this reading
     assert paired.static_reading(record, False) == ()

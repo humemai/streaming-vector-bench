@@ -96,7 +96,8 @@ size_vars() { # size [repeat]
     v="WRITE_OPS_$1"; WRITE_OPS="$(of_repeat "${!v}" "$rep")" || refuse "no write length of $1 for repeat $rep" 2
     v="AGING_OPS_$1"; AGING_OPS="$(of_repeat "${!v}" "$rep")" || refuse "no aging length of $1 for repeat $rep" 2
     v="SETTLE_$1"; SETTLE="$(of_repeat "${!v}" "$rep")" || refuse "no refill checkpoint of $1 for repeat $rep" 2
-    local key; key="$(echo "$POOL_SOURCE $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
+    # with the size and the time of the file of vectors: one replaced at the same path must not find the aging pool made from the old one
+    local key; key="$(echo "$POOL_SOURCE $(stat -c '%s %Y' "$POOL_SOURCE" 2> /dev/null) $QUERIES_SOURCE $NEW_START $NEW_ROWS $SCORED_FIRST $SCORED $EFFORT_FIRST $EFFORT $SEED" | sha256sum | cut -c1-8)"
     TRUTH_WRITE="$TRUTHS/write-$N-${WRITE_OPS:-default}-$key.bin"
     AGING_POOL="$TRUTHS/aging-pool-$N-$AGING_OPS-w$SETTLE-$key.bin"
     TRUTH_AGING="$TRUTHS/aging-$N-$AGING_OPS-w$SETTLE-$key.bin"
