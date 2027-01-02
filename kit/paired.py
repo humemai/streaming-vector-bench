@@ -175,18 +175,19 @@ def build(folder, lib, size, mix, metric, env):
 
 def check_storage(lib, params, stats, metric, dim):
     """32-bit vectors and index, no rescoring, and the build values the library reports are the ones asked for."""
-    name = lib.name
+    name = lib.adapter  # a label is free to differ from its adapter
     if name in ("lance", "lucene", "qdrant"):
         match(params, rescore=False)
         match(stats, rescore=False)
     if name == "lucene":
         match(params, format="hnsw")
         match(stats, format="hnsw", encoding="FLOAT32")
-    elif name in ("faiss", "faiss-flat"):
-        index = "ivfflat" if name == "faiss-flat" else "hnswflat"
+    elif name == "faiss":
+        index = params["index"]
+        require(index in ("hnswflat", "ivfflat"), "expected a float32 index")
         match(params, index=index, rerank_k=0)
         match(stats, index=index, rerank_k=0, code_bytes_per_row=dim * 4)
-        if name == "faiss-flat":  # with more lists a search would not be exhaustive
+        if index == "ivfflat":  # with more lists a search would not be exhaustive
             match(params, nlist=1)
             match(stats, nlist=1)
         require(number(stats["bytes_rerank_store"], "bytes_rerank_store") == 0, "unexpected rerank storage")

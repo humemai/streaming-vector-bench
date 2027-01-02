@@ -108,3 +108,9 @@ def test_check_holds_the_bottom_layer_to_32_links():
     paired.check(row, lib)
     with pytest.raises(ValueError):
         paired.check(row | {"adapter_stats_end": good | {"m0": 64}}, lib)
+
+
+def test_storage_checks_follow_the_adapter_not_the_label():
+    row, lib = record("vsag")
+    row["adapter_stats_load"] = row["adapter_stats_end"] = dict(row["adapter_stats_load"], rerank="none")
+    paired.check(row, paired.Library("vsag-marks", lib.adapter, lib.params, lib.flags))
