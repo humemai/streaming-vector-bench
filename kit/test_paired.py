@@ -114,3 +114,13 @@ def test_storage_checks_follow_the_adapter_not_the_label():
     row, lib = record("vsag")
     row["adapter_stats_load"] = row["adapter_stats_end"] = dict(row["adapter_stats_load"], rerank="none")
     paired.check(row, paired.Library("vsag-marks", lib.adapter, lib.params, lib.flags))
+
+
+def test_the_scan_reference_must_be_exhaustive():
+    row, lib = record("faiss")
+    row["adapter_stats_load"] = row["adapter_stats_end"] = dict(
+        row["adapter_stats_load"], code_bytes_per_row=512, bytes_rerank_store=0
+    )
+    paired.check(row, lib)
+    with pytest.raises(ValueError):
+        paired.check(row, paired.Library("scan", lib.adapter, lib.params, {"reference": ""}))

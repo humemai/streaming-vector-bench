@@ -184,7 +184,9 @@ def check_storage(lib, params, stats, metric, dim):
         match(stats, format="hnsw", encoding="FLOAT32")
     elif name == "faiss":
         index = params["index"]
-        require(index in ("hnswflat", "ivfflat"), "expected a float32 index")
+        require(
+            index in (("ivfflat",) if "reference" in lib.flags else ("hnswflat", "ivfflat")), "expected a float32 index"
+        )
         match(params, index=index, rerank_k=0)
         match(stats, index=index, rerank_k=0, code_bytes_per_row=dim * 4)
         if index == "ivfflat":  # with more lists a search would not be exhaustive
