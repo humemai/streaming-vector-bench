@@ -363,7 +363,10 @@ esac
     shutil.copy(HERE / "sums.sh", kit)
     subprocess.run(["bash", "sums.sh"], cwd=kit, check=True)
     monkeypatch.setenv("KIT_NEW_START", "0")
+    # a timed run samples the rows it will read: a pool of one row, and queries that hold both ranges
+    monkeypatch.setenv("KIT_NEW_ROWS", "1")
     (tmp_path / "pool").write_bytes(struct.pack("<IIf", 1, 1, 0))
+    (tmp_path / "queries").write_bytes(struct.pack("<II", 4000, 1) + bytes(16000))
     for flag in ("MEM", "CPUS", "HEAT"):
         monkeypatch.setenv(f"KIT_ANY_{flag}", "1")
     for label in ("truth-100k", "truth-1m", "smoke", "fake-100k-write-r1", "fake-100k-aging-r1"):
@@ -859,6 +862,11 @@ def test_a_static_only_run_that_read_from_the_disk_is_not_counted(tmp_path, stud
     (folder / "result.jsonl").write_text(json.dumps(record) + "\n")
     runs, excluded = paired.collect([tmp_path], study, "cohere")
     assert not runs and excluded == [("a-100k-write-s1", "disk waits")]
+    # the limit reached while loading excuses the run as a whole, not a reading whose own test stayed below it: the run is offered again
+    with (folder / "env.txt").open("a") as out:
+        out.write("driver exit 0; memory.events: low 0 high 0 max 2 oom 0\n")
+    runs, excluded = paired.collect([tmp_path], study, "cohere")
+    assert not runs and excluded == [("a-100k-write-s1", "static reading rejected")]
 
 
 def test_the_static_reading_of_a_full_run_is_held_to_the_same_rules(tmp_path, study, capsys):

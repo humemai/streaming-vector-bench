@@ -216,6 +216,11 @@ timed() { # line library mix n ops pool truth span : a counted run
     if [ "$METRIC" = l2 ]; then line+=" metric l2"; fi
     if [ "${#STATIC[@]}" != 0 ]; then line+=" static"; fi
     [ ! -f "$R/RAN" ] || [ "$(cat "$R/LINE")" != "$line" ] || grep -q 'KIT_ANY_' "$R/env.txt" || refuse "$OUT has a counted run already"
+    # a sample of the rows the runs read, which the report requires to be the same for every run
+    local source_rows
+    source_rows="$(uv run --no-project python -I -B "$HERE/data.py" --pool "$POOL_SOURCE" --queries "$QUERIES_SOURCE" --start "$NEW_START" --rows "$NEW_ROWS" \
+        --scored "$SCORED_FIRST:$SCORED" --effort "$EFFORT_FIRST:$EFFORT" 2>> "$R/console.txt" | sed -n 's/^pool: .* sha256 //p')"
+    [[ "$source_rows" =~ ^[0-9a-f]{64}$ ]] || fail "$l: the file of vectors cannot be read (console.txt)"
     exec 9> "$R/lock"; flock -n 9 || refuse "$OUT is running already"
     local heat_file="${KIT_HEAT_FILE:-/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms}"
     heat() { local v; v="$(cat "$heat_file" 2> /dev/null)" && [[ "$v" =~ ^[0-9]+$ ]] && printf '%s\t%s\n' "$(date +%s.%N)" "$v"; }
@@ -238,8 +243,7 @@ timed() { # line library mix n ops pool truth span : a counted run
               digest=$(printf '%s' "${!opt_name:-}" | sha256sum)
               printf 'JVM options SHA256 %s\n' "${digest%% *}" ;;
       esac
-      # the size and the first MiB of the file of vectors, which the report requires to be the same for every run
-      echo "source vectors: $({ stat -c %s "$POOL_SOURCE"; head -c 1048576 "$POOL_SOURCE"; } | sha256sum | cut -d' ' -f1)"
+      echo "source vectors: $source_rows"
       sha256sum < "$D"; sha256sum < "$(so_of "${ADAPTER[$l]}")"; } > "$R/env.txt"
     echo "$line" > "$R/LINE"; : > "$R/result.jsonl"
     watch_load > "$R/load.tsv" 8>&- 9>&- & mon=$!

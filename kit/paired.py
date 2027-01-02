@@ -726,6 +726,10 @@ def collect(folders, libs, dataset, *, size_only=None, verify=None, unresolved=(
         if heat.too_hot(share, 1):
             excluded.append((label, "heat above 5%"))
             continue
+        # a static-only run is nothing but its reading: one that is not accepted is no run, and the label is offered again
+        if repeat(label)[1] and not attempt.failure and not attempt.static:
+            excluded.append((label, "static reading rejected"))
+            continue
         if label in runs:
             sys.exit(f"{label} has a counted run in two folders")
         lib, size, mix = known[label]
