@@ -240,16 +240,20 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
         };
         let mut age = plan.map(|plan| Aging::new(plan, Aging::layout(plan).ordered));
         let mut write = Workload::new(3, 100, 5000, mix);
-        let searches: Vec<_> = (1..=spec.ops)
-            .filter(|_| {
-                let op = if let Some(age) = &mut age {
-                    age.next_op()
-                } else {
-                    write.next_op()
-                };
-                matches!(op, Op::Search(_))
-            })
-            .collect();
+        let (mut searches, mut before_writes, mut written) = (Vec::new(), 0, false);
+        for i in 1..=spec.ops {
+            let op = if let Some(age) = &mut age {
+                age.next_op()
+            } else {
+                write.next_op()
+            };
+            if matches!(op, Op::Search(_)) {
+                searches.push(i);
+                before_writes += usize::from(!written);
+            } else {
+                written = true;
+            }
+        }
         let planned = searches.len();
         let allowed = planned - 1 - pct_index(planned, 0.99);
 
@@ -259,21 +263,19 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
             "--rate",
             "0",
             "--params",
-            r#"{"search_us":105000}"#,
+            r#"{"written_search_us":105000}"#,
         ]);
         assert_eq!(r["search_p99_limit_us"], 100_000);
         assert_eq!(r["planned_searches"], planned);
         let initial = &r["checkpoints"][0];
-        if matches!(mix, "growth" | "window") {
-            assert_eq!(initial["idle_timed_queries"], 1);
-        } else {
-            assert!(initial.get("idle_timed_queries").is_none());
-        }
+        // the static test times the stream's queries: those of the file that are neither scored nor tuned on
+        assert_eq!(initial["idle_timed_queries"], 4998);
         assert_eq!(r.get("max_lag_s"), Some(&Value::Null));
         assert_eq!(r["p99_stopped"], true);
-        assert_eq!(r["aborted_at_op"], searches[allowed]);
+        // the searches before the first write are not slow
+        assert_eq!(r["aborted_at_op"], searches[allowed + before_writes]);
         assert_eq!(r["ops_done"], r["aborted_at_op"]);
-        assert_eq!(r["search"]["n"], allowed + 1);
+        assert_eq!(r["search"]["n"], allowed + before_writes + 1);
         assert_eq!(r["meets_limits"], false);
         assert_eq!(r["maintain"]["drain"]["complete"], true);
         assert_eq!(r["adapter_stats_end"]["pending"], 0);
@@ -302,6 +304,36 @@ fn opt_in_cutoff_stops_both_streams_at_the_first_unrecoverable_search() {
             assert!(r["aging"]["fresh_control"].is_object());
         }
     }
+}
+
+/// `--static-only 1` ends after the static test, with what identifies the reading; a full run has the same static test and the memory
+/// it starts the stream with.
+#[test]
+fn static_only_stops_before_the_stream() {
+    let d = dir("static-only");
+    let so = compile(&d, &[]);
+    let r = run_with(&d, &so, "{}", &["--static-only", "1", "--seed", "1"]);
+    assert_eq!(r["kind"], "static");
+    assert_eq!(r["seed"], 1);
+    assert_eq!(r["truth"]["seed"], 1);
+    assert!(r.get("ops_done").is_none() && r.get("search").is_none());
+    let checks = r["checkpoints"].as_array().unwrap();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["idle_timed_queries"], 5000 - 100 - 50);
+    assert!(f(&checks[0]["idle_s"]) > 0.0);
+    assert!(checks[0].get("idle_throttled_ms").is_some());
+    assert!(f(&checks[0]["idle_p99_us"]) >= f(&checks[0]["idle_p50_us"]));
+    assert_eq!(checks[0]["recall"], 1.0);
+    assert!(r["mem"]["library_start_trimmed"]["total_kib"].is_u64());
+
+    std::fs::remove_file(d.join("out.jsonl")).unwrap();
+    let full = run(&d, &so, "{}");
+    assert_eq!(full["kind"], "core");
+    assert_eq!(
+        full["checkpoints"][0]["idle_timed_queries"],
+        checks[0]["idle_timed_queries"]
+    );
+    assert!(full["mem"]["library_start_trimmed"]["total_kib"].is_u64());
 }
 
 fn f(v: &Value) -> f64 {
@@ -529,7 +561,7 @@ fn the_flush_is_not_load_time_and_equal_recall_is_measured_at_the_end() {
         &so,
         r#"{"search_us":100,"flush_us":1500000,"need_effort":57}"#,
     );
-    assert_eq!(r["result_version"], 3);
+    assert_eq!(r["result_version"], 4);
     for field in [
         "search_p99_limit_us",
         "planned_searches",

@@ -123,6 +123,10 @@ impl Calls {
             self.over_2ms_with_runq_wait_over_1ms += (wait > 1_000_000) as u64;
         }
     }
+    /// The calls that took over 2 ms and read a page from the disk.
+    pub fn over_2ms_with_major_fault(&self) -> u64 {
+        self.over_2ms_with_major_fault
+    }
     /// Adds these fields to the latency record of the class.
     pub fn add_to(&mut self, class: &mut Value) {
         let r = &mut self.read_us;

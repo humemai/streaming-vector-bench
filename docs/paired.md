@@ -10,8 +10,8 @@ The [26.12.0 measurements](method.md) belong to a separate Cohere study. Exclude
 
 ## What counts
 
-- For each library, dataset, and size, require **three valid runs of each workload**. All six must finish with **scheduled search p99 at most 100 ms** in every run. Report each workload's median and range. Variation alone never triggers more runs.
-- Stop that combination at its first counted failure. Record the reason and mark remaining attempts skipped. Failures include exceeding the latency limit, crashing, exhausting the memory budget, or returning a repeated, invalid, or deleted ID during a stream search. Apply the same rules to the separate FAISS scan reference.
+- For each library, dataset, and size, require **three valid runs of each workload**. All six must finish with **scheduled search p99 at most 100 ms** in every run. Report each workload's median and range. Repeats 1, 2, and 3 use [seeds](#workload-length) 3, 4, and 5, the same for every library, so each repeat has its own operation sequence and exact answers. Variation alone never triggers more runs.
+- Stop that combination at its first counted failure. Record the reason and mark remaining attempts skipped. The [static test](#read-the-report) still gets three readings for each workload, from static-only runs that stop before the stream. Failures include exceeding the latency limit, crashing, exhausting the memory budget, or returning a repeated, invalid, or deleted ID during a stream search. Apply the same rules to the separate FAISS scan reference.
 - Check [machine interference](#validate-parallel-runs) before counting an early stop. Save the evidence and replace only invalid attempts. Investigate an interruption without a result before classifying it.
 - [Recall@10 of 0.955](#settings-and-search-effort) guides tuning, a margin of 0.005 over the 0.95 target. Report later recall drops. Score against exact neighbors of the current live rows on 1,000 separate queries.
 
@@ -34,14 +34,22 @@ The [workloads](https://github.com/humemai/streaming-vector-bench/issues/919) al
 
 **Sliding window** runs through one full replacement, as in [IP-DiskANN](https://arxiv.org/abs/2502.13826). Stop at the first multiple of ten with every original ID expired and the initial live count restored. This replaces five extra rows at 100K and one extra row at 1M. Check recall when the window first refills after the burst. `settle_ops` counts operations from the end of the burst to that checkpoint.
 
-Seed 3 gives the following counts.
+Both lengths follow from the operation sequence, so each seed has its own. The refill column counts operations after the burst.
 
-| Size | Workload | Operations | Searches | First disqualifying slow search | Refill after burst (ops) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 100K | Growth | 100,110 | 19,987 | 201 | N/A |
-| 100K | Sliding window | 332,910 | 66,339 | 664 | 23,078 |
-| 1M | Growth | 999,380 | 198,973 | 1,991 | N/A |
-| 1M | Sliding window | 3,333,280 | 666,343 | 6,664 | 233,934 |
+| Size | Workload | Seed | Operations | Searches | First disqualifying slow search | Refill after burst (ops) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 100K | Growth | 3 | 100,110 | 19,987 | 201 | N/A |
+| 100K | Growth | 4 | 99,770 | 19,780 | 199 | N/A |
+| 100K | Growth | 5 | 100,450 | 20,177 | 203 | N/A |
+| 100K | Sliding window | 3 | 332,910 | 66,339 | 664 | 23,078 |
+| 100K | Sliding window | 4 | 333,590 | 66,356 | 665 | 23,302 |
+| 100K | Sliding window | 5 | 333,180 | 66,734 | 668 | 23,440 |
+| 1M | Growth | 3 | 999,380 | 198,973 | 1,991 | N/A |
+| 1M | Growth | 4 | 1,002,200 | 200,434 | 2,005 | N/A |
+| 1M | Growth | 5 | 1,002,090 | 199,990 | 2,001 | N/A |
+| 1M | Sliding window | 3 | 3,333,280 | 666,343 | 6,664 | 233,934 |
+| 1M | Sliding window | 4 | 3,332,600 | 666,428 | 6,665 | 232,198 |
+| 1M | Sliding window | 5 | 3,333,060 | 667,062 | 6,672 | 233,661 |
 
 ## Rate and search latency
 
@@ -97,13 +105,14 @@ Before scoring each size, alternate three solo Cohere hnswlib growth controls wi
 
 Log CPU waits, heat, memory traffic (GiB/s), disk traffic (MiB/s), I/O pressure, major faults, sampling intervals, and missing readings. Host peaks alone cannot invalidate a run. Recheck controls if hardware or configuration changes. Keep results from different hosts separate.
 
-Apply the [machine rules](method.md#when-a-run-does-not-count) with the shared limits above. Check for over 5% thermal throttling, input residency below 99.5%, and excess concurrency. Invalidate for disk interference if more than one in 1,000 observed searches took over 2 ms and incurred a major fault. This covers one arrival interval and a tenth of the p99 tail. Include short prefixes and investigate repeated exclusions. Count the attempt despite disk faults if the program failed, a deleted ID came back, or the job reached its own memory ceiling (`memory.events` shows a positive `max`, even without an OOM kill).
+Apply the [machine rules](method.md#when-a-run-does-not-count) with the shared limits above. Check for over 5% thermal throttling, input residency below 99.5%, and excess concurrency. Invalidate for disk interference if more than one in 1,000 observed searches took over 2 ms and incurred a major fault. This covers one arrival interval and a tenth of the p99 tail. In a static-only run, the observed searches are those of its static test. A static test is also judged alone, in a timed run too: the driver reads the throttling counter around its timed searches, and a reading over 5% or over the disk rule is replaced by a static-only run. Include short prefixes and investigate repeated exclusions. Count the attempt despite disk faults if the program failed, a deleted ID came back, or the job reached its own memory ceiling (`memory.events` shows a positive `max`, even without an OOM kill).
 
 ## Read the report
 
-- **Initial p99** times 1,000 held-out queries once each after a warm pass, before writes. Later recall checkpoints use a shorter latency sample. Mean recall includes the initial checkpoint.
+- **Initial p99** is the static test: it times the 3,000 queries that the stream asks, once each after a warm pass, on the new index before any write. Initial recall is scored on the 1,000 held-out queries. Later recall checkpoints use a shorter latency sample. Mean recall includes the initial checkpoint.
+- The **static test** table lists every static reading, also for libraries that failed, with the number of readings.
 - **Call p99** times the search itself during the stream. **Scheduled p99** includes waiting behind earlier calls. Only scheduled p99 determines latency qualification.
-- **Peak and end memory** subtract the driver baseline once from total RSS and include caller-held vectors the library needs. Peak covers load, save, stream, and final work. The tuning sweep is excluded. End follows a request to release unused allocator memory. File-backed memory can fall as anonymous memory grows, so adding positive increases can overstate the total. [Release end memory differed](https://github.com/humemai/streaming-vector-bench/issues/899).
+- **Start memory** is read inside the timed run, after the static test and before the first write, once freed allocator memory has been returned. **Peak and end memory** subtract the driver baseline once from total RSS and include caller-held vectors the library needs. Peak covers load, save, stream, and final work. The tuning sweep is excluded. End follows a request to release unused allocator memory. File-backed memory can fall as anonymous memory grows, so adding positive increases can overstate the total. [Release end memory differed](https://github.com/humemai/streaming-vector-bench/issues/899).
 
 ## Reproduce the comparison
 
@@ -122,7 +131,7 @@ Use the first 5,000 queries, reserving 500–1,499 for tuning and 3,000–3,999 
 
 ### Build the drivers
 
-Use Rust 1.101.0. Fetch the pinned commits with `git fetch origin <commit>` if needed. The [calibration driver](https://github.com/humemai/streaming-vector-bench/pull/922) stops after tuning. Use the same scoring binary for truth, conformance, and every timed run. Record both hashes.
+Use Rust 1.101.0. The scoring driver is built from the checkout that holds the kit, so that both write and read the same result format (the published 27.1.0 tables used commit `9dae2df157ba6e02f3f6c6ef98dccc354614b80f` with the kit of that release). Fetch the pinned tuner commit with `git fetch origin <commit>` if needed. The [calibration driver](https://github.com/humemai/streaming-vector-bench/pull/922) stops after tuning. Use the same scoring binary for truth, conformance, and every timed run. Record both hashes.
 
 ```bash
 build_driver() (
@@ -136,7 +145,7 @@ build_driver() (
   cargo build --manifest-path driver/Cargo.toml --release --locked
   sha256sum target/release/streaming-bench > driver.sha256
 )
-build_driver paired-driver 9dae2df157ba6e02f3f6c6ef98dccc354614b80f
+build_driver paired-driver "$(git rev-parse HEAD)"
 build_driver tuner 955ff358c39d353da1c9a7cc2bd3571592f0c722
 export PAIRED_DRIVER="$PWD/paired-driver/target/release/streaming-bench"
 ```
@@ -185,14 +194,14 @@ First run `OUT=build`, `OUT=data`, `OUT=truth-1m`, and `OUT=smoke` with `bash <k
 
 ### Run and report
 
-Run the build, data, truth, and smoke steps above if this kit has not had them. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
+Run the build, data, truth, and smoke steps above if this kit has not had them. `OUT=truth-1m` makes the aging pool and exact answers of all three seeds. Start `OUT=keep-1m bash <kit>/run_ab.sh` in another terminal for each active kit (use `keep-100k` at 100K). It holds the rows of all three seeds, each with its own aging pool. `keep-1m-r2` holds those of one repeat, where memory is short. Wait for residency checks before the [controls](#validate-parallel-runs). Restart each keeper when it expires (12 hours by default). Use `OUT=order` for rotation only.
 
 ```bash
 measure() {
   local kit=$1 label=$2 memory
   case "$label" in
-    *-100k-write-r*|*-100k-aging-r*) memory=8 ;;
-    *-1m-write-r*|*-1m-aging-r*) memory=22 ;;
+    *-100k-write-[rs]*|*-100k-aging-[rs]*) memory=8 ;;
+    *-1m-write-[rs]*|*-1m-aging-[rs]*) memory=22 ;;
     *) return 2 ;;
   esac
   systemd-run --user --scope -p AllowedCPUs=0-7 -p CPUQuota=200% -p CPUQuotaPeriodSec=100ms \
@@ -214,7 +223,7 @@ measure() {
 }
 ```
 
-Pass all compatible result directories for one dataset and size to `next`. SIFT uses `results-l2` and Cohere uses `results`. The labels are alternatives. Check active jobs before calling `measure <kit> <label>` and check again after each attempt. The kit maps `write` to growth and `aging` to the sliding window.
+Pass all compatible result directories for one dataset and size to `next`. SIFT uses `results-l2` and Cohere uses `results`. The labels are alternatives. Check active jobs before calling `measure <kit> <label>` and check again after each attempt. The kit maps `write` to growth and `aging` to the sliding window. A label ending in `-r2` is the timed run of repeat 2. `-s2` is its static-only run, which `next` offers after a failure, or when the disk rule rejected the static reading of a timed run.
 
 ```bash
 uv run --no-project python kit/paired.py next --dataset sift --size 1m paired/sift/1m/*/results-l2
