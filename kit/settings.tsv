@@ -12,7 +12,7 @@ hnswlib	hnswlib	{"M":16,"ef_construction":100}	form=32-bit
 usearch	usearch	{"dtype":"f32","connectivity":16,"expansion_add":100}	form=32-bit
 # https://github.com/NGT-labs/NGT/blob/v2.9.3/lib/NGT/Graph.h#L897 (a new row links to `edges` rows and they link back: mean degree about 32, no maximum).
 # NGT has no build beam. epsilon_build is its own default, and edges sets the result size of the insert search.
-ngt	ngt	{"object":"f32","edges":16,"epsilon_build":0.1}	grid=1.0:1.02:1.05:1.08:1.1:1.15:1.2:1.3:1.5:1.75:2.0:2.5:3.0:4.0:5.0:6.0:8.0:10.0:14.0:20.0,form=32-bit
+ngt	ngt	{"object":"f32","edges":16,"epsilon_build":0.1}	grid=1.0:1.02:1.05:1.06:1.07:1.08:1.1:1.15:1.2:1.3:1.5:1.75:2.0:2.5:3.0:4.0:5.0:6.0:8.0:10.0:14.0:20.0,form=32-bit
 # https://github.com/google-research/google-research/blob/b58316bfe718ba898b4a6f332624186b17140061/scann/docs/algorithms.md (a partition tree, no graph and no build effort).
 # A fixed tree of SQRT_N partitions with float32 leaves; the effort is the number of partitions searched.
 scann	scann	{"reorder":"none","code_bits":32,"leaves":SQRT_N}	grid=1:2:4:8:12:16:24:32:48:64:96:128:192:256:384:512:768:1024:2048:5000,form=32-bit
