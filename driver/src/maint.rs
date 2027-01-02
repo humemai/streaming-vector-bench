@@ -31,6 +31,8 @@ struct Shared {
     error: Mutex<Option<String>>,
     /// the CPU clock of the maintenance thread
     clock: std::sync::OnceLock<ThreadClock>,
+    /// the search thread's, when there is one: it is not maintenance's work either
+    searcher: std::sync::OnceLock<ThreadClock>,
 }
 impl Shared {
     /// One call. `other` reads the CPU of the driver thread when the call runs beside it: the call's CPU is that of the whole process without
@@ -38,10 +40,18 @@ impl Shared {
     fn call(&self, idx: &Index, other: Option<&ThreadClock>) -> Option<bool> {
         let t = Instant::now();
         let own = ThreadClock::of_this_thread();
-        let (p0, o0, c0) = (cpu_s(), other.map_or(0.0, ThreadClock::s), own.s());
+        let searcher = other.and(self.searcher.get());
+        // each on its own: the clock of a thread that has ended reads 0, and takes nothing off the call
+        let others = || [other, searcher].map(|c| c.map_or(0.0, ThreadClock::s));
+        let (p0, o0, c0) = (cpu_s(), others(), own.s());
         match idx.maintain(20_000) {
             Ok(true) => {
-                let cpu = (cpu_s() - p0) - (other.map_or(0.0, ThreadClock::s) - o0);
+                let theirs: f64 = others()
+                    .iter()
+                    .zip(o0)
+                    .map(|(now, then)| (now - then).max(0.0))
+                    .sum();
+                let cpu = (cpu_s() - p0) - theirs;
                 let us = t.elapsed().as_micros() as u64;
                 self.calls.fetch_add(1, SeqCst);
                 self.busy_us.fetch_add(us, SeqCst);
@@ -124,6 +134,10 @@ impl Maint {
             s,
             thread,
         }
+    }
+    /// The clock of a second thread of the driver. A call that outlasts the thread counts that thread's CPU as its own.
+    pub fn also_beside(&self, clock: ThreadClock) {
+        let _ = self.s.searcher.set(clock);
     }
     /// After a write, when the adapter's maintenance does not run beside the driver.
     pub fn inline_after_write(&self) -> bool {

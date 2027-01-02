@@ -26,7 +26,7 @@ struct bk_index {
     float v[CAP][DIM];
     unsigned char live[CAP];
     long born[CAP], writes;
-    long search_us, written_search_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
+    long search_us, written_search_us, write_us, maint_us, need_effort, fade_writes, pending, cleanups, pool_search;
     long maint_sleep_us, busy_search_us, flush_us;
     long spike_mib, idle_poll_us;
     int maintaining; /* a maintenance call is running */
@@ -81,6 +81,7 @@ int bk_open(uint32_t dim, int metric, const char* json, uint32_t threads, bk_ind
     pthread_mutex_init(&h->mu, NULL);
     h->search_us = param(json, "search_us");
     h->written_search_us = param(json, "written_search_us"); /* a search after the first write, so not the static test's */
+    h->write_us = param(json, "write_us"); /* CPU of each add, update and delete */
     h->pool_search = param(json, "pool_search");
     h->maint_us = param(json, "maint_us");
     h->need_effort = param(json, "need_effort");
@@ -144,12 +145,14 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* v) {
     return BK_OK;
 }
 int bk_add(bk_index* h, uint64_t id, const float* v) {
+    burn(h->write_us);
     pthread_mutex_lock(&h->mu);
     int rc = put(h, id, v, ++h->writes);
     pthread_mutex_unlock(&h->mu);
     return rc;
 }
 int bk_update(bk_index* h, uint64_t id, const float* v) {
+    burn(h->write_us);
     pthread_mutex_lock(&h->mu);
     int rc = put(h, id, v, ++h->writes);
     if (!h->idle_poll_us) h->pending++;
@@ -157,6 +160,7 @@ int bk_update(bk_index* h, uint64_t id, const float* v) {
     return rc;
 }
 int bk_remove(bk_index* h, uint64_t id) {
+    burn(h->write_us);
     pthread_mutex_lock(&h->mu);
     h->writes++;
     h->live[id] = 0;

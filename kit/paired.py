@@ -358,6 +358,8 @@ def identity(row, label, lib, size, mix, dataset, verified_launch):
     n = SIZES[size]
     rep, static = repeat(label)
     ops, rows, searches = STREAMS[size, mix][rep - 1]
+    # the series sends one call at a time; a driver without the option says nothing
+    require(row.get("thread_mode", "one-at-a-time") == "one-at-a-time", "a run with two threads")
     match(
         row,
         arm=label,

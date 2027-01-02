@@ -2,11 +2,16 @@
 //! test (the stream's queries before any write), replay the seeded stream (200 operations per second, latency from the scheduled start),
 //! score ten checkpoints against the exact answers, and write one JSON line as a flat result line, with the memory split and the adapter's
 //! own stats added. `--static-only 1` ends after the static test, `--calibrate-only 1` after the effort sweep.
+//!
+//! `--two-threads 1` is the same stream at the same rate with the searches on a thread of their own (`searcher.rs`), so that searches run
+//! while writes do. Only the thread count differs: checkpoints, probes, and maintenance are handled as with one thread.
 use crate::Args;
 use crate::callstats::{self, Calls};
 use crate::ffi::{Adapter, Index};
+use crate::gate::Gate;
 use crate::maint::Maint;
 use crate::memstat::{self, DiskIo, Now, Sampler, ThreadClock};
+use crate::searcher::{self, Go, SearchThread, Searcher, Seen, Shared};
 use crate::truth::{self, Ranges};
 use memmap2::Mmap;
 use serde_json::{Value, json};
@@ -36,10 +41,7 @@ const RESULT_VERSION: u64 = 4;
 pub struct Pool {
     pub map: Mmap,
     pub d: usize,
-    /// rows from `base` on
     pub rows: usize,
-    /// the row of the file that `row(0)` is (`--first-row`)
-    base: usize,
 }
 impl Pool {
     pub fn open(p: &str) -> Res<Pool> {
@@ -54,30 +56,11 @@ impl Pool {
             return Err(format!("{p}: implausible dimension {d}").into());
         }
         let rows = (map.len() - 8) / (d * 4);
-        Ok(Pool {
-            map,
-            d,
-            rows,
-            base: 0,
-        })
-    }
-    /// The file from row `first` on.
-    pub fn open_from(p: &str, first: usize) -> Res<Pool> {
-        let mut pool = Pool::open(p)?;
-        if first > pool.rows {
-            return Err(format!(
-                "--first-row {first}: the pool file holds {} rows",
-                pool.rows
-            )
-            .into());
-        }
-        pool.base = first;
-        pool.rows -= first;
-        Ok(pool)
+        Ok(Pool { map, d, rows })
     }
     pub fn row(&self, i: usize) -> &[f32] {
         assert!(i < self.rows, "pool row {i} of {}", self.rows);
-        let off = 8 + (self.base + i) * self.d * 4;
+        let off = 8 + i * self.d * 4;
         let b = &self.map[off..off + self.d * 4];
         assert_eq!(b.as_ptr() as usize % 4, 0);
         // SAFETY: in bounds, 4-byte aligned (page base + 8 + multiple of 4), f32 has no invalid bit patterns
@@ -85,7 +68,7 @@ impl Pool {
     }
     pub fn rows_from(&self, i: usize, n: usize) -> &[f32] {
         assert!(i + n <= self.rows);
-        let off = 8 + (self.base + i) * self.d * 4;
+        let off = 8 + i * self.d * 4;
         let b = &self.map[off..off + n * self.d * 4];
         // SAFETY: as in `row`
         unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, n * self.d) }
@@ -609,15 +592,15 @@ fn equal_recall(
     }))
 }
 
-/// Even if every remaining search meets the limit, the final p99 fails once
-/// more searches have missed it than can fit above the scorer's rank.
-struct SearchP99 {
+/// A p99 limit on one kind of operation. Even if every remaining one meets it, the final p99 fails once
+/// more have missed it than can fit above the scorer's rank.
+pub(crate) struct P99Limit {
     limit_us: u64,
     allowed: usize,
     over: usize,
 }
 
-impl SearchP99 {
+impl P99Limit {
     fn new(limit_us: u64, planned: usize) -> Self {
         let allowed = if planned == 0 {
             0
@@ -631,7 +614,7 @@ impl SearchP99 {
         }
     }
 
-    fn record(&mut self, scheduled_us: u64) -> bool {
+    pub(crate) fn record(&mut self, scheduled_us: u64) -> bool {
         if scheduled_us > self.limit_us {
             self.over += 1;
         }
@@ -658,6 +641,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let calibrate_only = switch(a, "calibrate-only")?;
     // the run ends after the static test: a static reading without a stream
     let static_only = switch(a, "static-only")?;
+    let two = switch(a, "two-threads")?;
     if calibrate_only && static_only {
         return Err("--calibrate-only and --static-only are mutually exclusive".into());
     }
@@ -674,9 +658,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let aging = plan.is_some();
     // the write stream runs at 200 operations per second, the aging stream at 300 (see README)
     let rate: f64 = a.num("rate", Some(if aging { 300.0 } else { 200.0 }));
-    let max_lag_s: Option<f64> = if a.get("search-p99-limit-us").is_some() {
+    let limits = ["search-p99-limit-us", "write-p99-limit-us"];
+    let max_lag_s: Option<f64> = if let Some(key) = limits.iter().find(|k| a.get(k).is_some()) {
         if a.get("max-lag-s").is_some() {
-            return Err("--max-lag-s and --search-p99-limit-us are mutually exclusive".into());
+            return Err(format!("--max-lag-s and --{key} are mutually exclusive").into());
         }
         None
     } else {
@@ -734,9 +719,18 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let shape = stream.shape();
     let mut search_p99 = a
         .get("search-p99-limit-us")
-        .map(|_| SearchP99::new(a.num("search-p99-limit-us", None), shape.searches));
+        .map(|_| P99Limit::new(a.num("search-p99-limit-us", None), shape.searches));
     if search_p99.is_some() && shape.searches == 0 {
         return Err("--search-p99-limit-us requires at least one stream search".into());
+    }
+    // the writes that are timed: every add, update, and delete but those of the burst
+    let planned_writes =
+        shape.adds + shape.updates + shape.deletes - plan.map_or(0, |p| p.spec.burst_len());
+    let mut write_p99 = a
+        .get("write-p99-limit-us")
+        .map(|_| P99Limit::new(a.num("write-p99-limit-us", None), planned_writes));
+    if write_p99.is_some() && planned_writes == 0 {
+        return Err("--write-p99-limit-us requires at least one stream write".into());
     }
     let truth_path = a.req("truth");
     let head = truth::header(
@@ -750,23 +744,15 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     let truth = truth::read(&truth_path, &head)?;
     let bin = Bin::open_from(&a.req("pool"), ranges.first_row)?;
     let dim = bin.d;
-    let (qs, mut w, ck_ops): (_, Stream, Vec<(usize, &str)>) = {
-        let qs = read_queries(&a.req("queries"), 5000)?;
-        match plan {
-            Some(plan) => (
-                qs,
-                Stream::Age(Box::new(Aging::replay(plan, shape.rows - shape.updates))),
-                plan.spec.checkpoints(),
-            ),
-            None => {
-                let step = (ops / 10).max(1);
-                (
-                    qs,
-                    Stream::Std(Workload::new(seed, n, 5000, &mix)),
-                    (1..=10).map(|c| (c * step, "tenth")).collect(),
-                )
-            }
-        }
+    let qs = Arc::new(read_queries(&a.req("queries"), 5000)?);
+    let new_stream = || match plan {
+        Some(plan) => Stream::Age(Box::new(Aging::replay(plan, shape.rows - shape.updates))),
+        None => Stream::Std(Workload::new(seed, n, 5000, &mix)),
+    };
+    let mut w = new_stream();
+    let ck_ops: Vec<(usize, &str)> = match plan {
+        Some(plan) => plan.spec.checkpoints(),
+        None => (1..=10).map(|c| (c * (ops / 10).max(1), "tenth")).collect(),
     };
     let (scored, tune) = ranges.queries(&qs);
     let asked = ranges.stream_queries();
@@ -806,6 +792,21 @@ pub fn run_cmd(a: &Args) -> Res<()> {
     }
     let mut calls: [Calls; 4] = [shape.searches, shape.adds, shape.updates, shape.deletes]
         .map(|m| Calls::with_room(resident(m, 1)));
+    // with two threads: the search thread's list of searches and what it needs to judge a result, the driver's like the rest
+    let shared = two.then(|| Arc::new(Shared::new(Gate::new(caps), Seen::new(n, ops))));
+    // kept to the end of the run: freed earlier, it would leave the memory after the stream below the baseline it is taken from
+    let search_plan: Arc<Vec<(usize, usize)>> = Arc::new(if two {
+        let mut replay = new_stream();
+        (1..=ops)
+            .filter_map(|i| match replay.next_op() {
+                Op::Search(qi) => Some((i, asked[qi % asked.len()])),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    });
+    let locked = shared.as_ref().is_some_and(|s| s.gate.gated);
     // the block of pool rows, constant and the driver's: every row of the stream for an adapter that keeps pointers, else the initial rows,
     // given back after the load
     let held = if caps.borrows_vectors { shape.rows } else { n };
@@ -1005,17 +1006,72 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         maint.work_thread_cpu_s(),
     );
     let (mut sampler_in_blocks, mut polls_in_blocks) = (0f64, 0f64);
+    // two threads: the stream is cut where both stop: at every checkpoint, before the burst, and at the end
+    let stops = |i: usize| {
+        i == ops
+            || ck_ops.iter().any(|c| c.0 == i)
+            || plan.is_some_and(|p| !p.spec.in_burst(i) && p.spec.in_burst(i + 1))
+    };
+    let next_stop = |after: usize| (after + 1..=ops).find(|&i| stops(i)).unwrap_or(ops);
+    let searching = match &shared {
+        Some(shared) => {
+            let (thread, clock) = SearchThread::start(
+                idx.clone(),
+                shared.clone(),
+                Searcher {
+                    plan: search_plan.clone(),
+                    queries: qs.clone(),
+                    effort,
+                    rate,
+                    max_lag_s,
+                    ops,
+                    lat: std::mem::take(&mut cls[0]),
+                    calls: std::mem::take(&mut calls[0]),
+                    p99: search_p99.take(),
+                    violations: 0,
+                    done: 0,
+                    last_op: 0,
+                    read_cpu: 0.0,
+                    p99_stopped: false,
+                    blocked: Duration::ZERO,
+                    ended: None,
+                },
+            )?;
+            // a maintenance call's CPU is the process's less the driver's threads
+            maint.also_beside(clock);
+            Some(thread)
+        }
+        None => None,
+    };
+    // how much of the schedule's shift both threads share, and how long the search thread has waited for this one
+    let (mut common, mut search_waited) = (Duration::ZERO, Duration::ZERO);
+    // what this thread's schedule moved by while it waited for the search thread: the stream went on, so it stays in the stream's time
+    let mut awaited = Duration::ZERO;
+    // this thread's probes since the last stop: one that ran while the search thread was the later of the two cost the stream no time
+    let mut probes = Duration::ZERO;
+    // how long probes had kept the search thread from the index at the last stop
+    let mut blocked_seen = Duration::ZERO;
+    let (mut stop_at, mut writes_done, mut stopped) = (next_stop(0), 0usize, false);
     let cpu0 = cpu_s();
     // the control group's counters around the stream, to say how long the CPU quota held the run back in it
     let cgroup_stream_start = memstat::cgroup();
     // when the measured part starts, for what a kit reads from outside (the host's heat)
     let stream_start_unix_s = unix_s();
     let mut pace = Pacer::start(rate);
+    let start = Instant::now();
+    if let Some(s) = &searching {
+        s.go(Go {
+            until: stop_at,
+            start,
+            skipped: 0,
+            waited: Duration::ZERO,
+        });
+    }
+    // `done` is the last operation this thread has reached; with two threads it becomes the operations sent, once both have ended
     let (mut aborted, mut done) = (0usize, 0usize);
-    let mut p99_stopped = false;
+    let (mut p99_stopped, mut write_p99_stopped) = (false, false);
     let mut rss_max = status("VmRSS:");
     for i in 1..=ops {
-        let op = w.next_op();
         // the burst of the aging stream is not paced: its deletes run back to back and the schedule goes on from the time it took
         let in_burst = plan.is_some_and(|p| p.spec.in_burst(i));
         if in_burst {
@@ -1024,93 +1080,154 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         } else {
             pace.wait_for(i - skipped);
         }
-        // the vector the call is given is read before the timer starts: a page of the pool file that is not in memory is the driver's wait,
-        // not the library's
-        let r0 = driver_clock.s();
-        let (read_from, m0) = (Instant::now(), caller.mark());
-        let (class, source) = match op {
-            Op::Search(qi) => (0, Some(qs[asked[qi % asked.len()]].as_slice())),
-            Op::Add(_, pi) => (1, Some(pool.get(pi, &mut fetched))),
-            Op::Update(_, pi) => (2, Some(pool.get(pi, &mut fetched))),
-            Op::Delete(_) => (3, None),
-        };
-        // a query is in the driver's memory, so it is always copied
-        let keeps = caps.borrows_vectors && class != 0;
-        let v: &[f32] = source.map_or(&[], |s| callstats::ready(s, keeps, &mut own));
-        let m1 = caller.mark();
-        if source.is_some() {
-            calls[class].read(read_from, m0, m1);
+        if shared.as_ref().is_some_and(|s| s.stop.load(Relaxed)) {
+            stopped = true;
+            break;
         }
-        read_cpu += driver_clock.s() - r0;
-        let t = Instant::now();
-        let (c, probe): (usize, Option<(u32, usize)>) = match op {
-            Op::Search(_) => {
-                let (ids, _) = idx.search(v, K, effort)?;
-                viol += violations(&ids, w.map());
-                (0, None)
-            }
-            Op::Add(id, pi) => {
-                idx.add(id as u64, v)?;
-                (1, Some((id, pi)))
-            }
-            Op::Update(id, pi) => {
-                if caps.native_update {
-                    idx.update(id as u64, v)?;
-                } else {
-                    idx.remove(id as u64)?;
-                    idx.add(id as u64, v)?;
-                }
-                (2, Some((id, pi)))
-            }
-            Op::Delete(id) => {
-                idx.remove(id as u64)?;
-                dels += 1;
-                (3, None)
-            }
-        };
-        if c != 0 && !maint.inline_after_write() {
-            return Err(
-                format!("bk_maintain failed: {}", maint.error().unwrap_or_default()).into(),
-            );
-        }
-        let us = t.elapsed().as_micros() as u64;
-        let sch = pace.latency_us(us);
-        let r1 = driver_clock.s();
-        let m2 = caller.mark();
-        if !in_burst {
-            calls[c].call(us, m1, m2);
-        }
-        read_cpu += driver_clock.s() - r1;
-        if in_burst {
-            // not in the latency record, so not in the slowest-operation limit: reported by itself
-            burst_us.push(us);
+        // drawn only now: the live set must not hold a write that a stopped run never sends
+        let op = w.next_op();
+        let mut probe: Option<(u32, usize)> = None;
+        // with two threads the searches are the search thread's
+        if two && matches!(op, Op::Search(_)) {
             done = i;
-            if skipped == burst_len {
-                // the schedule goes on from the time the burst took
-                let took = burst_t0.take().map_or(Duration::ZERO, |t| t.elapsed());
-                burst_s = took.as_secs_f64();
-                pace.untimed(took);
-            }
         } else {
-            cls[c].push(us, sch, i, 0, 0);
+            // the vector the call is given is read before the timer starts: a page of the pool file that is not in memory is the driver's
+            // wait, not the library's
+            let r0 = driver_clock.s();
+            let (read_from, m0) = (Instant::now(), caller.mark());
+            let (class, source) = match op {
+                Op::Search(qi) => (0, Some(qs[asked[qi % asked.len()]].as_slice())),
+                Op::Add(_, pi) => (1, Some(pool.get(pi, &mut fetched))),
+                Op::Update(_, pi) => (2, Some(pool.get(pi, &mut fetched))),
+                Op::Delete(_) => (3, None),
+            };
+            // a query is in the driver's memory, so it is always copied
+            let keeps = caps.borrows_vectors && class != 0;
+            let v: &[f32] = source.map_or(&[], |s| callstats::ready(s, keeps, &mut own));
+            let m1 = caller.mark();
+            if source.is_some() {
+                calls[class].read(read_from, m0, m1);
+            }
+            read_cpu += driver_clock.s() - r0;
+            if let (Some(s), Op::Add(id, _)) = (&shared, op) {
+                s.seen.add_started(id);
+            }
+            let t = Instant::now();
+            let guard = shared.as_ref().and_then(|s| s.gate.write());
+            let lock_wait = guard.as_ref().map_or(0, |_| t.elapsed().as_micros() as u64);
+            let c: usize = match op {
+                Op::Search(_) => {
+                    let (ids, _) = idx.search(v, K, effort)?;
+                    viol += violations(&ids, w.map());
+                    0
+                }
+                Op::Add(id, pi) => {
+                    idx.add(id as u64, v)?;
+                    probe = Some((id, pi));
+                    1
+                }
+                Op::Update(id, pi) => {
+                    if caps.native_update {
+                        idx.update(id as u64, v)?;
+                    } else {
+                        idx.remove(id as u64)?;
+                        idx.add(id as u64, v)?;
+                    }
+                    probe = Some((id, pi));
+                    2
+                }
+                Op::Delete(id) => {
+                    idx.remove(id as u64)?;
+                    if let Some(s) = &shared {
+                        s.seen.delete_returned(id);
+                    }
+                    dels += 1;
+                    3
+                }
+            };
+            if c != 0 && !maint.inline_after_write() {
+                return Err(
+                    format!("bk_maintain failed: {}", maint.error().unwrap_or_default()).into(),
+                );
+            }
+            let us = t.elapsed().as_micros() as u64;
+            let sch = pace.latency_us(us);
+            drop(guard);
+            let r1 = driver_clock.s();
+            let m2 = caller.mark();
+            if !in_burst {
+                calls[c].call(us, m1, m2);
+            }
+            read_cpu += driver_clock.s() - r1;
             done = i;
-            if rate > 0.0 && max_lag_s.is_some_and(|s| sch as f64 > s * 1e6) {
-                aborted = done;
-                break;
+            writes_done += (c != 0) as usize;
+            if in_burst {
+                // not in the latency record, so not in the slowest-operation limit: reported by itself
+                burst_us.push(us);
+                if skipped == burst_len {
+                    // the schedule goes on from the time the burst took
+                    let took = burst_t0.take().map_or(Duration::ZERO, |t| t.elapsed());
+                    burst_s = took.as_secs_f64();
+                    pace.untimed(took);
+                    common += took;
+                }
+            } else {
+                cls[c].push(us, sch, i, lock_wait, 0);
+                if rate > 0.0 && max_lag_s.is_some_and(|s| sch as f64 > s * 1e6) {
+                    stopped = true;
+                }
+                // On the last operation the full latency record decides the outcome.
+                // Keep the final checkpoint and fresh control in that case.
+                if i < ops && c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
+                    p99_stopped = true;
+                    stopped = true;
+                }
+                if i < ops && c != 0 && write_p99.as_mut().is_some_and(|p| p.record(sch)) {
+                    write_p99_stopped = true;
+                    stopped = true;
+                }
+                if stopped {
+                    break;
+                }
             }
-            // On the last operation the full latency record decides the outcome.
-            // Keep the final checkpoint and fresh control in that case.
-            if i < ops && c == 0 && search_p99.as_mut().is_some_and(|p| p.record(sch)) {
-                p99_stopped = true;
-                aborted = done;
-                break;
+            if c == 1 || c == 2 {
+                written += 1;
+            }
+            if c != 0 {
+                writes += 1;
             }
         }
-        if c == 1 || c == 2 {
-            written += 1;
-        }
-        if c != 0 {
-            writes += 1;
+        // two threads: wait for the search thread here. The time one thread waits for the other moves only its own schedule
+        let at_stop = two && i == stop_at;
+        if at_stop && let Some(s) = &searching {
+            let own_arrival = pace.elapsed();
+            let Some(theirs) = s.wait() else {
+                stopped = true;
+                break;
+            };
+            let theirs_at = theirs.at.saturating_duration_since(start);
+            let without_probes = own_arrival.saturating_sub(probes);
+            // less what the probes kept it from the index: that part of its time was no work beside them
+            let working = theirs_at.saturating_sub(theirs.blocked.saturating_sub(blocked_seen));
+            blocked_seen = theirs.blocked;
+            awaited += working.saturating_sub(without_probes).min(probes);
+            probes = Duration::ZERO;
+            if rate > 0.0 && !in_burst {
+                let now = pace.elapsed();
+                let mine = searcher::due(rate, i, skipped, pace.shift(), Duration::ZERO);
+                let behind = now.saturating_sub(own_arrival.max(mine));
+                pace.untimed(behind);
+                awaited += behind;
+                let due = searcher::due(rate, i, skipped, common, search_waited + theirs.blocked);
+                search_waited += now.saturating_sub(theirs_at.max(due));
+            }
+            // a stop that comes with the last calls of the stream cuts nothing off: the final checkpoint stays, as with one thread
+            if !(i == ops && theirs.complete)
+                && shared.as_ref().is_some_and(|s| s.stop.load(Relaxed))
+            {
+                stopped = true;
+                break;
+            }
         }
         let u0 = Instant::now();
         let probe = probe.filter(|_| i % 20 == 0);
@@ -1129,8 +1246,10 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             untimed_cpu += (driver_clock.s() - w0).max(0.0);
             // the process's CPU is the driver's only when no maintenance call runs and the library has no threads of its own at work. A library
             // that searches on threads of its own keeps them in the figure beside a running call: the process less the maintenance thread
-            let quiet = !caps.background_work && maint.quiet();
-            let split = !quiet && !caps.background_work && caps.search_threads_own;
+            // with two threads the search thread is at work between the stops, and then only this thread's CPU is the block's
+            let alone = !two || at_stop;
+            let quiet = alone && !caps.background_work && maint.quiet();
+            let split = alone && !quiet && !caps.background_work && caps.search_threads_own;
             let block_cpu = |maint: &Maint| {
                 if quiet {
                     cpu_s()
@@ -1146,10 +1265,13 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             let found = |id: u32, pi: usize| -> Res<(bool, bool)> {
                 let has = |e: f64| -> Res<bool> {
                     let mut buf = Vec::new();
-                    Ok(idx
-                        .search(pool.get(pi, &mut buf), K, e)?
-                        .0
-                        .contains(&(id as u64)))
+                    let v = pool.get(pi, &mut buf);
+                    // behind the lock, when there is one: a search of the search thread that waits for it says so itself
+                    let r = match &shared {
+                        Some(s) => s.gate.probe(|| idx.search(v, K, e)),
+                        None => idx.search(v, K, e),
+                    };
+                    Ok(r?.0.contains(&(id as u64)))
                 };
                 // a lost row, or one that the graph cannot reach at this effort? Search once more at the highest effort of the grid.
                 Ok(if has(effort)? {
@@ -1212,9 +1334,53 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             blocks_by_thread += (!quiet && !split) as u64;
             maint.hold(false);
         }
-        pace.untimed(u0.elapsed());
+        let took = u0.elapsed();
+        pace.untimed(took);
+        if let (Some(shared), Some(s)) = (&shared, &searching) {
+            // at a stop the whole block is untimed for both threads. Between stops it moves only this thread's schedule: the search
+            // thread goes on, and moves its own by what a probe made it wait
+            if at_stop {
+                common += took;
+            } else {
+                probes += took;
+            }
+            shared.untimed_ns.store(common.as_nanos() as u64, Relaxed);
+            if at_stop && i < ops {
+                stop_at = next_stop(i);
+                s.go(Go {
+                    until: stop_at,
+                    start,
+                    skipped,
+                    waited: search_waited,
+                });
+            }
+        }
     }
-    let stream_s = pace.elapsed().as_secs_f64();
+    let mut stream_s = pace.elapsed().as_secs_f64();
+    // the search thread ends, its last search with it, before anything else is asked of the index and before the stream's counters are read
+    let mut sent = done;
+    if let (Some(s), Some(shared)) = (searching, &shared) {
+        if stopped {
+            shared.stop.store(true, Relaxed);
+        }
+        let found = s.finish()?;
+        // after an early stop a search can still be in flight when this thread has left the stream
+        if let Some(ended) = found.ended {
+            stream_s = stream_s.max(ended.saturating_duration_since(start).as_secs_f64());
+        }
+        cls[0] = found.lat;
+        calls[0] = found.calls;
+        search_p99 = found.p99;
+        p99_stopped = found.p99_stopped;
+        viol += found.violations;
+        read_cpu += found.read_cpu;
+        sent = done.max(found.last_op);
+        done = writes_done + found.done;
+        stopped |= shared.stop.load(Relaxed) && done < ops;
+    }
+    if stopped {
+        aborted = sent;
+    }
     let cgroup_stream_end = memstat::cgroup();
     // rows the adapter still holds that are no longer live, before and after what it owes; null when it does not say
     let c0 = driver_clock.s();
@@ -1300,7 +1466,17 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         .filter_map(|c| c["recall"].as_f64())
         .fold(f64::MAX, f64::min);
     let [s, ad, up, de] = &mut cls;
-    let by_tenth = as_json(&s.by_tenth(done));
+    // the tenths of the stream that was reached
+    let by_tenth = as_json(&s.by_tenth(sent));
+    // adds, updates, and deletes together, as the limit on writes counts them
+    let mut write_sch = [&ad.sch[..], &up.sch[..], &de.sch[..]].concat();
+    let write_p99_us = pct(&mut write_sch, 0.99);
+    let writes_tail = json!({
+        "n": write_sch.len(), "sched_p50_us": pct(&mut write_sch, 0.5), "sched_p99_us": write_p99_us,
+        "sched_max_us": write_sch.iter().max().copied().unwrap_or(0),
+        "over_100ms": write_sch.iter().filter(|x| **x > 100_000).count(),
+        "over_1s": write_sch.iter().filter(|x| **x > 1_000_000).count(),
+    });
     let (sj, aj, uj, dj) = (
         as_json(&s.json()),
         as_json(&ad.json()),
@@ -1321,9 +1497,17 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             .unwrap_or(0),
     );
     let verdict = maint_failed.is_none()
-        && match &search_p99 {
-            Some(p) => aborted == 0 && done == ops && viol == 0 && p99 <= p.limit_us,
-            None => meets_limits(recall_min, p99, slowest, aborted > 0),
+        && if search_p99.is_some() || write_p99.is_some() {
+            aborted == 0
+                && done == ops
+                && viol == 0
+                && search_p99.as_ref().is_none_or(|l| p99 <= l.limit_us)
+                && write_p99
+                    .as_ref()
+                    .is_none_or(|l| write_p99_us <= l.limit_us)
+        } else {
+            // a search beside a write that returns a row whose delete had completed is a wrong answer, whatever the recall says
+            meets_limits(recall_min, p99, slowest, aborted > 0) && (!two || viol == 0)
         };
     let raw = |p: memstat::Peak| json!({"anon_kib": p.anon, "file_kib": p.file, "total_kib": p.hwm.max(p.sampled), "sampled_total_kib": p.sampled});
     let peaks = [peak_load, peak_save, peak_tune, peak_stream, peak_end];
@@ -1366,7 +1550,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         "size_after_load": size_after_load.allocated, "size_end": size_end.allocated,
         "size_after_load_apparent": size_after_load.apparent, "size_end_apparent": size_end.apparent,
         "size_after_load_full_vector_bytes": full_after_load, "size_end_full_vector_bytes": full_end,
-        "stream_s": stream_s, "stream_timed_s": stream_s - pace.shift().as_secs_f64(), "achieved_ops_s": (done - skipped) as f64 / (stream_s - pace.shift().as_secs_f64()).max(1e-9),
+        "stream_s": stream_s, "stream_timed_s": stream_s - (pace.shift() - awaited).as_secs_f64(), "achieved_ops_s": (done - skipped) as f64 / (stream_s - (pace.shift() - awaited).as_secs_f64()).max(1e-9),
         "violations_deleted_returned": viol, "probe_checked": checked, "probe_not_found": notfound, "probe_not_found_but_found_at_top_effort": notfound_at_top_found,
         "late_probe_after_writes": late_after, "late_probe_checked": late_checked, "late_probe_not_found": late_notfound,
         "late_probe_not_found_but_found_at_top_effort": late_at_top, "late_probe_row_gone": late_gone, "late_probe_never_due": late.len(),
@@ -1410,7 +1594,8 @@ pub fn run_cmd(a: &Args) -> Res<()> {
             "drain": {"wait_before_s": before_drain_s, "wait_before_ended": before_drain_ended, "wall_s": drain.wall_s, "cpu_s": drain.cpu_s, "calls_with_work": drain.calls_with_work, "complete": drain.complete},
             "full_cleanups": full("full_cleanups"), "full_cleanup_ms": full("full_cleanup_ms"), "full_cleanup_cpu_ms": full("full_cleanup_cpu_ms"),
             "error": maint_failed},
-        "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj,
+        "thread_mode": if two { "two" } else { "one-at-a-time" }, "locked": locked,
+        "search_by_tenth": by_tenth, "search": sj, "add": aj, "update": uj, "delete": dj, "write": writes_tail,
         "recall_min": recall_min, "meets_limits": verdict,
         "pin": PIN,
     });
@@ -1418,6 +1603,12 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         line["search_p99_limit_us"] = json!(p.limit_us);
         line["planned_searches"] = json!(shape.searches);
         line["p99_stopped"] = json!(p99_stopped);
+        line["max_lag_s"] = json!(max_lag_s);
+    }
+    if let Some(p) = &write_p99 {
+        line["write_p99_limit_us"] = json!(p.limit_us);
+        line["planned_writes"] = json!(planned_writes);
+        line["write_p99_stopped"] = json!(write_p99_stopped);
         line["max_lag_s"] = json!(max_lag_s);
     }
     if aging {
@@ -1454,7 +1645,7 @@ pub fn run_cmd(a: &Args) -> Res<()> {
         line["aging"] = json!({
             "renewals": dels as f64 / n as f64,
             "recall_start": recall_of("load"),
-            "recall_end": if search_p99.is_some() && aborted > 0 { None } else { recall_of("tenth") },
+            "recall_end": if (search_p99.is_some() || write_p99.is_some()) && aborted > 0 { None } else { recall_of("tenth") },
             "recall_after_burst": recall_of("burst"), "recall_settled": recall_of("settled"),
             "recall_lowest": lowest.map(|c| c["recall"].clone()), "recall_lowest_at": lowest.map(|c| json!({"ckpt": c["ckpt"], "op": c["op"], "label": c["label"]})),
             "recall_slope_per_renewal": slope(&steady),
@@ -1513,15 +1704,15 @@ mod tests {
 
     #[test]
     fn search_p99_stops_only_when_the_best_possible_finish_fails() {
-        let mut single_stall = SearchP99::new(100_000, 10_258);
+        let mut single_stall = P99Limit::new(100_000, 10_258);
         assert!(!single_stall.record(30_000_001));
         assert_eq!(single_stall.over, 1);
-        let empty = SearchP99::new(100_000, 0);
+        let empty = P99Limit::new(100_000, 0);
         assert_eq!(empty.allowed, 0);
         for n in [
             1, 50, 51, 52, 100, 101, 151, 152, 10_258, 103_764, 52_816, 528_344,
         ] {
-            let mut guard = SearchP99::new(100_000, n);
+            let mut guard = P99Limit::new(100_000, n);
             assert!(!guard.record(100_000));
             for _ in 0..guard.allowed {
                 assert!(!guard.record(100_001));

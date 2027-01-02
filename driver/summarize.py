@@ -1,8 +1,8 @@
 """Prints the result lines of `streaming-bench run` as markdown tables: uv run --no-project python -I summarize.py results.jsonl [...]
 
 One table for the standard streams, and an extra one for the `aging` and `window` workloads (recall at the start, at the end, right after the burst
-and after settling, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `streaming-bench beside` have a
-table of their own, and lines of `streaming-bench filtered` another, with one row for each size of user.
+and after settling, the lowest, the slope, the burst, and memory and size at the start and at the end). Lines of `streaming-bench filtered` have a
+table of their own, with one row for each size of user. A run with two threads says so beside its verdict.
 Every figure comes from the file; nothing is typed. Latency is from the scheduled start of each operation (a late operation counts its wait).
 A field that an older line does not have is shown as "not measured". The effort says when it is the top of its grid, and when the tuning did not
 reach its target: the latencies of such a row are those of the least effort within 0.002 of the best recall of the tuning, and at least 0.95 when the best is
@@ -59,9 +59,10 @@ def size_end(r):
 
 def verdict(r):
     result = "yes" if r["meets_limits"] else "no"
-    if "search_p99_limit_us" in r:
-        return f"{result} (search p99 limit {r['search_p99_limit_us']} µs)"
-    return result
+    notes = [f"{k} p99 limit {r[key]} µs" for k in ("search", "write") if (key := f"{k}_p99_limit_us") in r]
+    if r.get("thread_mode") == "two":
+        notes.append("two threads, driver lock" if r["locked"] else "two threads")
+    return f"{result} ({', '.join(notes)})" if notes else result
 
 
 def row(r):
@@ -166,48 +167,6 @@ AGING_HEAD = [
 ]
 
 
-def beside_row(r):
-    def pair(x):
-        return f"{ms(x['sched_p50_us'])} / {ms(x['sched_p99_us'])} / {ms(x['sched_max_us'])}"
-
-    return [
-        r["arm"],
-        r["metric"],
-        r["mix"],
-        str(r["n"]),
-        f"{r['setting']:g}",
-        f3(r["recall_min"] if r["recall_min"] < 2 else None),
-        "driver lock" if r["lock"] != "none" else "none",
-        pair(r["search_quiet"]),
-        pair(r["search_beside"]),
-        ms(r["write_alone"]["all"]["sched_p99_us"]),
-        ms(r["write_beside"]["all"]["sched_p99_us"]),
-        f"{r['overlap']['search']:.2f} / {r['overlap']['write']:.2f}",
-        f"{r['violations_deleted_returned']} / {r['probe_not_found']} of {r['probe_checked']}",
-        str(r["aborted_at_op"] or "-"),
-        "yes" if r["meets_limits"] and not r["violations_deleted_returned"] else "no",
-    ]
-
-
-BESIDE_HEAD = [
-    "adapter",
-    "metric",
-    "mix",
-    "n",
-    "effort",
-    "lowest recall@10",
-    "lock",
-    "search p50 / p99 / max ms, writes stopped",
-    "search p50 / p99 / max ms, beside writes",
-    "write p99 ms alone",
-    "write p99 ms beside searches",
-    "overlap searches / writes",
-    "deleted returned / probes missed",
-    "stopped at op",
-    "meets limits",
-]
-
-
 def filtered_rows(r):
     # a size meets the limits only in a run without a row that must not come back and without a failed bk_maintain
     bad = [r["violations_other_user_returned"], r["violations_deleted_returned"], r["violations_repeated"]]
@@ -261,9 +220,8 @@ def main(paths):
     for p in paths:
         with open(p) as f:
             lines += [json.loads(line) for line in f if line.strip()]
-    beside = [r for r in lines if r.get("kind") == "beside"]
     filtered = [r for r in lines if r.get("kind") == "filtered"]
-    lines = [r for r in lines if r.get("kind") not in ("beside", "filtered", "calibration", "static")]
+    lines = [r for r in lines if r.get("kind") not in ("filtered", "calibration", "static")]
     std = [r for r in lines if r["mix"] not in ("aging", "window")]
     aging = [r for r in lines if r["mix"] in ("aging", "window")]
     if std:
@@ -275,12 +233,8 @@ def main(paths):
         table(HEAD, [row(r) for r in aging])
         print()
         table(AGING_HEAD, [aging_row(r) for r in aging])
-    if beside:
-        if lines:
-            print()
-        table(BESIDE_HEAD, [beside_row(r) for r in beside])
     if filtered:
-        if lines or beside:
+        if lines:
             print()
         table(FILTERED_HEAD, [row for r in filtered for row in filtered_rows(r)])
 
