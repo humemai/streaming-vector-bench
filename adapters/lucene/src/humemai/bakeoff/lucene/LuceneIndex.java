@@ -51,7 +51,14 @@ import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.store.NRTCachingDirectory;
 import org.apache.lucene.util.quantization.QuantizedByteVectorValues.ScalarEncoding;
 
-/** One Lucene index behind the bk_* interface. See the README of this folder for every choice. */
+/**
+ * One Lucene index behind the bk_* interface. See the README of this folder for every choice.
+ *
+ * Searches run beside writes ("search_beside_write"). The library says so itself, in the javadoc of the pinned release: IndexWriter, "instances are
+ * completely thread safe, meaning multiple threads can call any of its methods, concurrently"; SearcherManager, "Utility class to safely share
+ * IndexSearcher instances across multiple threads, while periodically reopening". A search acquires a point-in-time searcher and takes no lock that a
+ * write holds. With params refresh=search (not the default) a search refreshes first when there are unrefreshed writes, and may wait for them there.
+ */
 final class LuceneIndex {
     static final String VEC = "v", ID = "id", IDV = "idv";
 
@@ -95,10 +102,10 @@ final class LuceneIndex {
     final int buildMerge; // 0 none, 1 wait for the scheduler, 2 force merge to one segment
     final java.util.ArrayList<String> slowRefreshes = new java.util.ArrayList<>();
     final long bornNs = System.nanoTime();
-    String err = "";
     volatile boolean dirty;
     boolean built;
-    long refreshes, refreshNs, maxRefreshNs, adds, updates, removes, searches;
+    long refreshes, refreshNs, maxRefreshNs, adds, updates, removes;
+    final java.util.concurrent.atomic.LongAdder searches = new java.util.concurrent.atomic.LongAdder();
     long buildNs;
     final String paramsJson;
 
@@ -215,7 +222,7 @@ final class LuceneIndex {
     }
 
     /** Makes the writes so far visible to the next search: a near-real-time reader from the writer (flushes the buffered rows and applies the deletes). */
-    void refresh() throws IOException {
+    synchronized void refresh() throws IOException { // a write and, with refresh=search, a search may ask at once; it counts into plain fields
         long t0 = System.nanoTime();
         sm.maybeRefreshBlocking();
         long dt = System.nanoTime() - t0;
@@ -224,7 +231,8 @@ final class LuceneIndex {
         dirty = false;
     }
 
-    private void after() throws IOException { if (refreshPerWrite) refresh(); else dirty = true; }
+    // under refresh()'s monitor: a refresh that began before this write must not clear the flag that the write sets
+    private synchronized void after() throws IOException { if (refreshPerWrite) refresh(); else dirty = true; }
 
     void beginBuild(long n) throws Bk {
         if (built || live.size() > 0) throw new Bk(-5, "bk_build on a non-empty index");
@@ -341,7 +349,7 @@ final class LuceneIndex {
                 outDist.putFloat(n * 4, dist);
                 n++;
             }
-            searches++;
+            searches.increment();
             return n;
         } finally { sm.release(s); }
     }
@@ -386,7 +394,7 @@ final class LuceneIndex {
          .append(",\"merge_max_ms\":").append(cms.maxMergeNs.get() / 1_000_000).append(",\"merged_docs\":").append(cms.mergedDocs.get());
         b.append(",\"refreshes\":").append(refreshes).append(",\"refresh_ms\":").append(refreshNs / 1_000_000).append(",\"refresh_max_ms\":").append(maxRefreshNs / 1_000_000)
          .append(",\"warmup_ms\":").append(BkLucene.warmupMs).append(",\"slow_refreshes\":\"").append(String.join(" ", slowRefreshes)).append("\",\"build_s\":").append(buildNs / 1e9).append(",\"adds\":").append(adds).append(",\"updates\":").append(updates).append(",\"removes\":").append(removes)
-         .append(",\"searches\":").append(searches).append(",\"build_threads\":").append(buildThreads).append(",\"search_threads\":1,\"dir\":\"").append(dir.toString().replace("\\", "\\\\").replace("\"", "'")).append("\"}");
+         .append(",\"searches\":").append(searches.sum()).append(",\"build_threads\":").append(buildThreads).append(",\"search_threads\":1,\"dir\":\"").append(dir.toString().replace("\\", "\\\\").replace("\"", "'")).append("\"}");
         return b.toString();
     }
 

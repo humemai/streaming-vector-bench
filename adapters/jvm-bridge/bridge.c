@@ -52,7 +52,6 @@
 struct bk_index {
     jlong jh; /* the shim's handle */
     uint32_t dim;
-    char err[ERRLEN];
 };
 
 static JavaVM* g_vm = NULL;
@@ -64,6 +63,10 @@ static jmethodID m_lasterr, m_open, m_load, m_build_begin, m_build_chunk, m_buil
 static pthread_key_t g_key;
 static pthread_once_t g_key_once = PTHREAD_ONCE_INIT;
 static __thread char t_open_err[ERRLEN]; /* bk_last_error(NULL) */
+/* the text of this thread's last failure on a handle, and that handle. A search and a write may fail at the same time, and each
+ * thread reads its own. */
+static __thread char t_err[ERRLEN];
+static __thread jlong t_owner; /* the shim's handle id: never reused, 0 is none */
 
 static void detach_at_exit(void* env) {
     if (env && g_vm) (*g_vm)->DetachCurrentThread(g_vm);
@@ -72,6 +75,10 @@ static void make_key(void) { pthread_key_create(&g_key, detach_at_exit); }
 
 static void set_err(char* dst, const char* msg) {
     snprintf(dst, ERRLEN, "%s", msg ? msg : "");
+}
+static void set_handle_err(const struct bk_index* h, const char* msg) {
+    t_owner = h->jh;
+    set_err(t_err, msg);
 }
 
 /* The calling thread's JNIEnv: attached on first use, detached when the thread ends. */
@@ -120,15 +127,19 @@ static void copy_jstring(JNIEnv* e, jstring s, char* dst) {
 static void fetch_err(JNIEnv* e, struct bk_index* h) {
     jstring s = (jstring)(*e)->CallStaticObjectMethod(e, g_cls, m_lasterr, h->jh);
     if ((*e)->ExceptionCheck(e)) { (*e)->ExceptionClear(e); return; }
-    copy_jstring(e, s, h->err);
+    t_owner = h->jh;
+    copy_jstring(e, s, t_err);
     if (s) (*e)->DeleteLocalRef(e, s);
 }
 
 /* Finishes a call on a handle: exception -> BK_E_INTERNAL; rc < 0 -> message. */
 static int finish(JNIEnv* e, struct bk_index* h, jint rc) {
-    if (take_exception(e, h->err)) return BK_E_INTERNAL;
+    if (take_exception(e, t_err)) {
+        t_owner = h->jh;
+        return BK_E_INTERNAL;
+    }
     if (rc < 0) fetch_err(e, h);
-    else h->err[0] = 0;
+    else if (t_owner == h->jh) t_err[0] = 0;
     return rc;
 }
 
@@ -333,16 +344,16 @@ int bk_load(const char* path, uint32_t dim, int metric, const char* params_json,
 #define ENTER(h)                                              \
     if (!(h)) return BK_E_ARG;                                \
     JNIEnv* e = env_of();                                     \
-    if (!e) { set_err((h)->err, "cannot attach the thread to the JVM"); return BK_E_INTERNAL; }
+    if (!e) { set_handle_err(h, "cannot attach the thread to the JVM"); return BK_E_INTERNAL; }
 
 static jobject wrap(JNIEnv* e, const void* p, size_t bytes) { return (*e)->NewDirectByteBuffer(e, (void*)p, (jlong)bytes); }
 
 int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors) {
     ENTER(h)
-    if (n > 0 && (!ids || !vectors)) { set_err(h->err, "ids or vectors is NULL"); return BK_E_ARG; }
-    for (uint64_t i = 0; i < n; i++) if (ids[i] >> 63) { set_err(h->err, "an id is 2^63 or more"); return BK_E_ARG; }
+    if (n > 0 && (!ids || !vectors)) { set_handle_err(h, "ids or vectors is NULL"); return BK_E_ARG; }
+    for (uint64_t i = 0; i < n; i++) if (ids[i] >> 63) { set_handle_err(h, "an id is 2^63 or more"); return BK_E_ARG; }
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m_build_begin, h->jh, (jlong)n);
-    if (rc != BK_OK || take_exception(e, h->err)) return finish(e, h, rc ? rc : BK_E_INTERNAL);
+    if (rc != BK_OK || (*e)->ExceptionCheck(e)) return finish(e, h, rc ? rc : BK_E_INTERNAL);
     for (uint64_t at = 0; at < n && rc == BK_OK; at += BUILD_CHUNK_ROWS) {
         uint32_t c = (uint32_t)(n - at < BUILD_CHUNK_ROWS ? n - at : BUILD_CHUNK_ROWS);
         jobject bi = wrap(e, ids + at, (size_t)c * 8);
@@ -359,8 +370,8 @@ int bk_build(bk_index* h, uint64_t n, const uint64_t* ids, const float* vectors)
 
 static int one_vec(jmethodID m, bk_index* h, uint64_t id, const float* v) {
     ENTER(h)
-    if (!v) { set_err(h->err, "vector is NULL"); return BK_E_ARG; }
-    if (id >> 63) { set_err(h->err, "id is 2^63 or more"); return BK_E_ARG; }
+    if (!v) { set_handle_err(h, "vector is NULL"); return BK_E_ARG; }
+    if (id >> 63) { set_handle_err(h, "id is 2^63 or more"); return BK_E_ARG; }
     jobject b = wrap(e, v, (size_t)h->dim * 4);
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m, h->jh, (jlong)id, b);
     (*e)->DeleteLocalRef(e, b);
@@ -371,15 +382,15 @@ int bk_update(bk_index* h, uint64_t id, const float* vector) { return one_vec(m_
 
 int bk_remove(bk_index* h, uint64_t id) {
     ENTER(h)
-    if (id >> 63) { set_err(h->err, "id is 2^63 or more"); return BK_E_ARG; }
+    if (id >> 63) { set_handle_err(h, "id is 2^63 or more"); return BK_E_ARG; }
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m_remove, h->jh, (jlong)id);
     return finish(e, h, rc);
 }
 
 int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64_t* out_ids, float* out_distances, uint32_t* out_n) {
     ENTER(h)
-    if (!query || !out_ids || !out_distances || !out_n) { set_err(h->err, "a pointer argument is NULL"); return BK_E_ARG; }
-    if (k == 0 || k > (1u << 27) || isnan(effort)) { set_err(h->err, "k is 0 or too large, or effort is NaN"); return BK_E_ARG; }
+    if (!query || !out_ids || !out_distances || !out_n) { set_handle_err(h, "a pointer argument is NULL"); return BK_E_ARG; }
+    if (k == 0 || k > (1u << 27) || isnan(effort)) { set_handle_err(h, "k is 0 or too large, or effort is NaN"); return BK_E_ARG; }
     *out_n = 0;
     jobject bq = wrap(e, query, (size_t)h->dim * 4);
     jobject bi = wrap(e, out_ids, (size_t)k * 8);
@@ -395,7 +406,7 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
 
 int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
     ENTER(h)
-    if (!did_work) { set_err(h->err, "did_work is NULL"); return BK_E_ARG; }
+    if (!did_work) { set_handle_err(h, "did_work is NULL"); return BK_E_ARG; }
     *did_work = 0;
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m_maintain, h->jh, (jlong)budget_us);
     int r = finish(e, h, rc);
@@ -406,14 +417,14 @@ int bk_maintain(bk_index* h, uint64_t budget_us, uint32_t* did_work) {
 int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
     ENTER(h)
     jstring s = (jstring)(*e)->CallStaticObjectMethod(e, g_cls, m_stats, h->jh);
-    if (take_exception(e, h->err)) return BK_E_INTERNAL;
-    if (!s) { set_err(h->err, "stats returned null"); return BK_E_INTERNAL; }
+    if (take_exception(e, t_err)) { t_owner = h->jh; return BK_E_INTERNAL; }
+    if (!s) { set_handle_err(h, "stats returned null"); return BK_E_INTERNAL; }
     jsize len = (*e)->GetStringUTFLength(e, s);
     size_t need = (size_t)len + 1;
     if (needed) *needed = need;
     int rc = BK_OK;
     if (!buf || cap < need) {
-        set_err(h->err, "stats buffer too small");
+        set_handle_err(h, "stats buffer too small");
         rc = BK_E_ARG;
     } else {
         (*e)->GetStringUTFRegion(e, s, 0, (*e)->GetStringLength(e, s), buf);
@@ -425,14 +436,17 @@ int bk_stats(bk_index* h, char* buf, size_t cap, size_t* needed) {
 
 int bk_save(bk_index* h, const char* path) {
     ENTER(h)
-    if (!path) { set_err(h->err, "path is NULL"); return BK_E_ARG; }
+    if (!path) { set_handle_err(h, "path is NULL"); return BK_E_ARG; }
     jstring jp = (*e)->NewStringUTF(e, path);
     jint rc = (*e)->CallStaticIntMethod(e, g_cls, m_save, h->jh, jp);
     (*e)->DeleteLocalRef(e, jp);
     return finish(e, h, rc);
 }
 
-const char* bk_last_error(bk_index* h) { return h ? h->err : t_open_err; }
+const char* bk_last_error(bk_index* h) {
+    if (!h) return t_open_err;
+    return t_owner == h->jh ? t_err : "";
+}
 
 int bk_close(bk_index* h) {
     if (!h) return BK_OK;

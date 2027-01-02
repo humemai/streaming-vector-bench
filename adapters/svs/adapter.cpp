@@ -13,6 +13,10 @@
 // unlinks the deleted nodes and turns their slots into Empty; add_points(reuse_empty=true) fills Empty slots; compact() shrinks the storage (exclusive,
 // off by default: with reuse the storage stays about as large as the live rows plus the deletes waiting for a consolidate). bk_maintain runs consolidate
 // when the deletes waiting reach `consolidate_at` of the live rows, and compact when the Empty slots reach `compact_at` (0: never).
+// Threads: no "search_beside_write". include/svs/concurrent/README.md of the pinned release, 1a, lists search, add_points, the soft delete and
+// consolidate() as safe together, but a search translates slots to ids only after it has scored them (dynamic_index.h): a slot that consolidate()
+// frees and an add fills in between comes back under the new id with the old vector's distance. adapters/stress showed it. So the driver holds its
+// lock around searches and writes. The adapter keeps a query buffer per thread, so that two searches do not share one.
 // No update in the library (the driver removes and adds). No filter of removed ids here: the library does not return a Deleted slot.
 // Cosine: the adapter stores unit vectors, uses SVS's inner product and returns 1 - dot (the library picks alpha 0.95 for it).
 // SIMD: SVS dispatches its distance kernels at run time between AVX2 and AVX-512 objects (multi-arch/x86/avx2.cpp, avx512.cpp, compiled by the
@@ -223,7 +227,6 @@ struct bk_index {
   bool touched = false;
   std::string err;
   std::vector<float> scratch;
-  std::vector<float> normalized;
 };
 
 namespace {
@@ -350,7 +353,6 @@ int make(uint32_t dim, int metric, const char* params, uint32_t threads, bk_inde
   size_t hint = 0;
   if (!parse_params(params, &h->prm, &hint)) return fail(nullptr, BK_E_ARG, "params: broken JSON, a value out of range, or an unknown repr");
   h->scratch.resize(dim);
-  h->normalized.resize(dim);
   if (load_path) {
     std::ifstream meta(std::string(load_path) + "/meta.txt");
     std::string tag, repr;
@@ -547,14 +549,16 @@ int bk_search(bk_index* h, const float* query, uint32_t k, double effort, uint64
   if (!(effort > 0) || !std::isfinite(effort)) return fail(h, BK_E_ARG, "effort must be a positive number");
   if (!finite_vec(query, h->dim)) return fail(h, BK_E_ARG, "the query has a non-finite component");
   *out_n = 0;
-  if (!prepare(h, query, h->normalized.data())) return fail(h, BK_E_ARG, "a zero query under cosine");
+  static thread_local std::vector<float> prepared;  // per thread: two searches may run at once
+  prepared.resize(h->dim);
+  if (!prepare(h, query, prepared.data())) return fail(h, BK_E_ARG, "a zero query under cosine");
   svs::DynamicVamana* ix = h->idx.load(std::memory_order_acquire);
   if (!ix || h->live.load() == 0) return BK_OK;
   size_t window = std::max<size_t>(effort >= 1e9 ? (size_t)1e9 : (size_t)effort, k);
   auto sp = ix->get_search_parameters();
   sp.buffer_config_ = svs::index::vamana::SearchBufferConfig(window);
   svs::QueryResult<size_t> r(1, k);
-  ix->search(r.view(), svs::data::ConstSimpleDataView<float>(h->normalized.data(), 1, h->dim), sp);
+  ix->search(r.view(), svs::data::ConstSimpleDataView<float>(prepared.data(), 1, h->dim), sp);
   uint32_t n = 0;
   for (uint32_t i = 0; i < k; ++i) {
     size_t id = r.index(0, i);
