@@ -368,7 +368,7 @@ case "$OUT" in
         v="MEM_${size}_$mix"; c="CORE_$mix"
         claim "${!v}" "${!c}"
         warmth check "$span" >> "$R/console.txt" 2>&1 || refuse "the rows of this run are not in memory: run OUT=keep-$size beside the runs"
-        line="$l $(params_of "$l" "$N") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT"
+        line="$l $(params_of "$l" "$N") adapter ${ADAPTER[$l]} commit $COMMIT size $size n $N ops ${ops:-default} settle $SETTLE rate $RATE seed $SEED threads ${THREADS_OF[$l]} grid ${GRID_OF[$l]} core ${!c:-any} memory_gb ${!v} rows $NEW_START+$NEW_ROWS scored $SCORED_FIRST+$SCORED effort $EFFORT_FIRST+$EFFORT target $TARGET"
         timed "$line" "$l" "$mix" "$N" "$ops" "$pool" "$truth" "$span" ;;
 esac
 echo "KIT PASS $OUT" | tee -a "$R/console.txt"

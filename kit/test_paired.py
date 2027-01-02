@@ -26,6 +26,8 @@ def test_every_library_gets_the_same_settings():
     assert params["scann"]["leaves"] == 316
     assert paired.parse(LIBS["scann"].sized("1m"))["leaves"] == 1000
     assert '"leaves":316}' in LIBS["scann"].line("100k", "write", "l2", "local")
+    config = Path(__file__).with_name("config.env").read_text()
+    assert f"\nTARGET={paired.TARGET}\n" in config
 
 
 def record(name="hnswlib", recalls=(0.955,), **changes):
@@ -59,6 +61,7 @@ def test_check_accepts_the_first_effort_at_the_target():
         {"code_bits": 16, "M": 16, "ef_construction": 100},
         {"code_bits": 32, "M": 32, "ef_construction": 100},
         {"code_bits": 32, "M": 16, "ef_construction": 200},
+        {"code_bits": 32, "M": 16, "ef_construction": 100, "rescore": True},
     ],
 )
 def test_check_refuses_another_form_or_build_value(stats):

@@ -117,7 +117,7 @@ class Library:
             f"{self.name} {self.sized(size)} adapter {self.adapter} commit {commit} size {size} n {n} "
             f"ops {ops} settle {SETTLE[size]} rate {RATE} seed 3 threads 2 "
             f"grid {self.grid()} core p memory_gb {gigabytes} rows 5000000+4800000 "
-            f"scored 3000+1000 effort 500+1000 search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
+            f"scored 3000+1000 effort 500+1000 target {TARGET} search_p99_limit_us {SEARCH_P99_LIMIT_US} max_lag_s none mix {MIX[mix]}{suffix}"
         )
 
 
@@ -224,6 +224,18 @@ def check_storage(lib, params, stats, metric, dim):
     for key in built:
         if key in params and key in stats:
             match(stats, **{key: params[key]})
+    off = (
+        ("rescore", False),
+        ("rerank", "none"),
+        ("rerank_f16", False),
+        ("rerank_k", 0),
+        ("reorder", "none"),
+        ("reorder_candidates", 0),
+    )
+    for key, value in off:
+        for fields in (params, stats):
+            if key in fields:
+                match(fields, **{key: value})
 
 
 def tuning(row, lib):
