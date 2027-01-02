@@ -605,8 +605,7 @@ def heat_share(folder, row, env):
     else:
         seconds, duration = heat.measured(samples, number(row["stream_start_unix_s"], "start of the measured time"))
     share = seconds / duration
-    message = f"package throttled in the measured time: {seconds:.1f} s of {duration:.1f} s ({share * 100:.2f}%)"
-    require(message in env.splitlines(), "heat.tsv and env.txt disagree")
+    require(heat.message(seconds, duration) in env.splitlines(), "heat.tsv and env.txt disagree")
     return share
 
 

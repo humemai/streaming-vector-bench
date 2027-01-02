@@ -33,6 +33,11 @@ def too_hot(throttled, seconds):
     return round(throttled / seconds, 9) > LIMIT
 
 
+def message(throttled, seconds):
+    """The line for env.txt. The launcher writes it and the report compares it, so both format it here."""
+    return f"package throttled in the measured time: {throttled:.1f} s of {seconds:.1f} s ({100 * throttled / seconds:.2f}%)"
+
+
 def measured(samples, start):
     """(throttled seconds, measured seconds) from `start` to the last sample."""
     end, last = samples[-1]
@@ -52,9 +57,7 @@ def main(argv):
     except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
         print(f"package heat: cannot be told: {e}")
         return 2
-    print(
-        f"package throttled in the measured time: {throttled:.1f} s of {seconds:.1f} s ({100 * throttled / seconds:.2f}%)"
-    )
+    print(message(throttled, seconds))
     return 1 if too_hot(throttled, seconds) else 0
 
 

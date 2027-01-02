@@ -899,6 +899,8 @@ def test_the_static_reading_of_a_full_run_is_held_to_the_same_rules(tmp_path, st
     assert paired.static_reading(record, False) == clean
     assert not any(heat.too_hot(a, b) for a, b in ((0.205, 4.1), (0.035, 0.7), (5.0, 100.0)))
     assert heat.too_hot(0.036, 0.7)
+    # a share on the edge of a rounding step: one function writes the line and reads it back
+    assert heat.message(0.003, 0.8).endswith("(0.37%)")
     first["idle_throttled_ms"] = None  # the driver could not read the counter
     assert paired.static_reading(record, False) == ()
     first["idle_throttled_ms"] = 0
