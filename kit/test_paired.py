@@ -1,0 +1,98 @@
+"""The settings every library gets, and the checks a counted run of them must pass."""
+
+from pathlib import Path
+
+import paired
+import pytest
+
+LIBS = paired.settings(Path(__file__).with_name("settings.tsv"))
+
+
+def test_every_library_gets_the_same_settings():
+    assert sorted(LIBS) == sorted(
+        "diskann3 faiss faiss-flat hnswlib jvector lance lucene ngt qdrant scann svs usearch vsag zvec".split()
+    )
+    params = {name: paired.parse(lib.sized("100k")) for name, lib in LIBS.items()}
+    # libraries that double M on the bottom layer get 16, the others at most 32 links
+    for name, key in (("hnswlib", "M"), ("usearch", "connectivity"), ("faiss", "M"), ("qdrant", "m")):
+        assert params[name][key] == 16
+    for name, key in (("lucene", "M"), ("lance", "m"), ("zvec", "M"), ("ngt", "edges")):
+        assert params[name][key] == 16
+    for name, key in (("jvector", "M"), ("vsag", "max_degree"), ("diskann3", "max_degree"), ("svs", "R")):
+        assert params[name][key] == 32
+    build = "ef_construction expansion_add ef_construct beam_width L_build".split()
+    for name, p in params.items():
+        assert all(p[key] == 100 for key in build if key in p), name
+    assert params["scann"]["leaves"] == 316
+    assert paired.parse(LIBS["scann"].sized("1m"))["leaves"] == 1000
+    assert '"leaves":316}' in LIBS["scann"].line("100k", "write", "l2", "local")
+
+
+def record(name="hnswlib", recalls=(0.955,), **changes):
+    """A run as far as check() reads it: the stored form and the tuning sweep."""
+    lib = LIBS[name]
+    p = paired.parse(lib.sized("100k"))
+    grid = list(map(float, lib.grid().split(",")))
+    stats = dict(p, code_bits=32)
+    row = dict(
+        n=100000,
+        metric="l2",
+        truth=dict(dim=128),
+        adapter_stats_load=stats,
+        adapter_stats_end=stats,
+        effort_grid=grid,
+        sweep=[dict(setting=grid[i], tune_recall=r, bisect=False) for i, r in enumerate(recalls)],
+        target_met=recalls[-1] >= paired.TARGET,
+        setting=grid[len(recalls) - 1],
+        effort_tune_recall=recalls[-1],
+    )
+    return row | changes, lib
+
+
+def test_check_accepts_the_first_effort_at_the_target():
+    paired.check(*record())
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [
+        {"code_bits": 16, "M": 16, "ef_construction": 100},
+        {"code_bits": 32, "M": 32, "ef_construction": 100},
+        {"code_bits": 32, "M": 16, "ef_construction": 200},
+    ],
+)
+def test_check_refuses_another_form_or_build_value(stats):
+    row, lib = record(adapter_stats_end=stats)
+    with pytest.raises(ValueError):
+        paired.check(row, lib)
+
+
+def test_check_refuses_rescoring_and_another_tree():
+    row, lib = record("scann")
+    good = dict(code_bits=32, reorder="none", reorder_candidates=0, partitions=316)
+    row["adapter_stats_load"] = row["adapter_stats_end"] = good
+    paired.check(row, lib)
+    for change in (dict(reorder_candidates=317), dict(partitions=500)):
+        with pytest.raises(ValueError):
+            paired.check(row | {"adapter_stats_end": good | change}, lib)
+
+
+def test_tuning_bisects_between_grid_values():
+    row, lib = record()
+    sweep = [(10, 0.9, False), (16, 0.99, False), (13, 0.96, True), (11, 0.94, True), (12, 0.955, True)]
+    row["sweep"] = [dict(setting=e, tune_recall=r, bisect=b) for e, r, b in sweep]
+    row |= dict(target_met=True, setting=12, effort_tune_recall=0.955)
+    paired.tuning(row, lib)
+    for change in (dict(sweep=row["sweep"][:-1]), dict(setting=13), dict(effort_tune_recall=0.99)):
+        with pytest.raises(ValueError):
+            paired.tuning(row | change, lib)
+
+
+def test_a_build_that_misses_takes_the_least_effort_near_its_best():
+    row, lib = record()
+    n = len(row["effort_grid"])
+    sweep = [dict(setting=e, tune_recall=0.93 if e >= 64 else 0.9, bisect=False) for e in row["effort_grid"]]
+    sweep += [dict(setting=e, tune_recall=0.9, bisect=True) for e in (56, 60, 62, 63)]
+    row |= dict(sweep=sweep, target_met=False, setting=64, effort_tune_recall=0.93)
+    assert len(sweep) == n + 4
+    paired.tuning(row, lib)

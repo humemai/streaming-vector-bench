@@ -83,7 +83,8 @@ SIZE=100k # until a size is chosen (the smoke)
 params_of() { # library : with its Java heap of the size filled in
     local h="${HEAP_OF[$1]:-}"
     if [ "$SIZE" = 1m ]; then h="${h##*:}"; else h="${h%%:*}"; fi
-    echo "${PARAMS[$1]//HEAP_MB/$h}"
+    local n="N_$SIZE" p="${PARAMS[$1]//HEAP_MB/$h}"
+    echo "${p//SQRT_N/$(awk -v n="${!n}" 'BEGIN{printf "%.0f", sqrt(n)}')}"
 }
 size_vars() { # size
     [[ -z "$direct_size" || "$direct_size" == "$1" ]] || refuse "direct settings are for $direct_size" 2
@@ -114,7 +115,7 @@ run_one() { # library rate mix n ops pool truth out extra... : one run
     local l="$1" rate="$2" mix="$3" n="$4" ops="$5" p="$6" t="$7" o="$8" w rc=0; shift 8
     w="$WORK/run$suffix/$OUT-$l"; rm -rf "${w:?}"; mkdir -p "$w"
     TMPDIR="$w" "$D" run --adapter "$(so_of "${ADAPTER[$l]}")" --pool "$p" --queries "$QUERIES_SOURCE" --truth "$t" --n "$n" ${ops:+--ops "$ops"} --seed "$SEED" --mix "${DRIVER_MIX[$mix]}" \
-        --metric "$METRIC" --rate "$rate" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
+        --metric "$METRIC" --rate "$rate" --target "$TARGET" --threads "${THREADS_OF[$l]}" --effort-grid "${GRID_OF[$l]}" --label "$OUT" --params "$(params_of "$l")" --work "$w" --out "$o" \
         "${RANGES[@]}" "$@" >> "$R/console.txt" 2>&1 || rc=$?
     rm -rf "${w:?}"; return "$rc"
 }

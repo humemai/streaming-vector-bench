@@ -612,7 +612,7 @@ def paired_run(root, lib, mix, rep, /, *, marker="result", dataset="cohere", hea
     record = row(
         arm=name, kind="core", result_version=3, metric=metric, n=100000, ops=ops, ops_done=ops, mix=paired.MIX[mix],
         cpus_allowed="0-7", cpus_requested="0-7",
-        seed=3, rate=500.0, threads=2, target=0.97, tune_queries=1000, tune_truth_from_file=True,
+        seed=3, rate=500.0, threads=2, target=0.955, tune_queries=1000, tune_truth_from_file=True,
         adapter={"name": lib.adapter, "metrics": [metric]}, params={"capacity_hint": 123}, capacity_hint=123,
         effort_grid=list(map(float, lib.grid().split(","))),
         effort_rule="least effort with tune recall@10 >= target, else within 0.002 of the best, at least 0.95 when the best is",

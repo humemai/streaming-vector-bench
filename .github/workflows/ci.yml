@@ -26,7 +26,7 @@ jobs:
       - run: uvx ruff@0.14.0 format --check .
       - run: uvx pyflakes==3.4.0 adapters driver kit
       - run: for f in $(git ls-files '*.sh' kit/config.env); do bash -n "$f"; done
-      - run: cd kit && sha256sum -c SHA256SUMS && uv run --no-project --with pytest==8.4.2 pytest -q test_kit.py test_precision.py test_direct.py
+      - run: cd kit && sha256sum -c SHA256SUMS && uv run --no-project --with pytest==8.4.2 pytest -q test_kit.py test_paired.py
 
   driver:
     name: rust (all)
