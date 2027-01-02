@@ -4,6 +4,8 @@
 
 A library passes a dataset and size when three runs of the growth workload and three of the sliding window all keep the 99th percentile of search time, waiting included, at or under 100 ms, with no crash, memory kill, or invalid result. 32 of 56 cases pass. DiskANN3, hnswlib, and Qdrant Edge pass all four.
 
+Correction, 2 January 2027: Qdrant Edge built the graphs of segments of 30,000 vectors or more with its PiPNN builder, which does not use `ef_construct`, so the listed value of 100 did not apply to those graphs. The measured numbers are unchanged.
+
 | Library | Cohere 100K | SIFT 100K | Cohere 1M | SIFT 1M |
 | --- | --- | --- | --- | --- |
 | DiskANN3 | pass | pass | pass | pass |
